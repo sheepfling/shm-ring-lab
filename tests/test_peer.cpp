@@ -60,7 +60,7 @@ int produce(const std::string& name, std::uint32_t count, const std::string& pre
     check(session.claim_writer(), "claim_writer");
     for (std::uint32_t i = 0; i < count; ++i) {
         const auto text = prefix + std::to_string(i);
-        const auto result = session.send(text.data(), text.size(), 5s);
+        const auto result = session.send(std::as_bytes(std::span{text}), 5s);
         check(result, "send");
     }
     check(session.close_writer(), "close_writer");
@@ -108,7 +108,7 @@ int duplex(const std::string& outgoing_name, const std::string& incoming_name,
     try {
         for (std::uint32_t i = 0; i < count; ++i) {
             const auto text = own_prefix + std::to_string(i);
-            check(outgoing.send(text.data(), text.size(), 8s), "duplex send");
+            check(outgoing.send(std::as_bytes(std::span{text}), 8s), "duplex send");
         }
         check(outgoing.close_writer(), "duplex close writer");
     } catch (...) {

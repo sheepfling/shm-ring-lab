@@ -4,6 +4,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <memory>
+#include <span>
 #include <string>
 #include <vector>
 
@@ -58,8 +59,10 @@ public:
     Status claim_writer(std::chrono::milliseconds timeout = std::chrono::seconds(1));
     Status claim_reader(std::chrono::milliseconds timeout = std::chrono::seconds(1));
 
+    // Bytes are copied synchronously. Keep the view valid until send returns.
+    // An empty view sends a valid zero-byte message.
+    Status send(std::span<const std::byte> bytes, std::chrono::milliseconds timeout);
     Status send(const Message& message, std::chrono::milliseconds timeout);
-    Status send(const void* data, std::size_t size, std::chrono::milliseconds timeout);
     ReceiveResult receive(std::chrono::milliseconds timeout);
     // Stops new writes. The reader drains queued messages before receiving
     // Status::closed.

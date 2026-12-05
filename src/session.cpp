@@ -337,13 +337,12 @@ Status Session::claim_reader(std::chrono::milliseconds timeout) {
 }
 
 Status Session::send(const Message& message, std::chrono::milliseconds timeout) {
-    return send(message.data(), message.size(), timeout);
+    return send(std::as_bytes(std::span{message}), timeout);
 }
 
-Status Session::send(const void* data, std::size_t size, std::chrono::milliseconds timeout) {
+Status Session::send(std::span<const std::byte> bytes, std::chrono::milliseconds timeout) {
     if (!impl_) return Status::invalid_argument;
-    if (size > impl_->configured_options.max_payload_bytes) return Status::too_large;
-    if (size != 0 && data == nullptr) return Status::invalid_argument;
+    if (bytes.size() > impl_->configured_options.max_payload_bytes) return Status::too_large;
 
     const auto deadline = deadline_from(timeout);
     for (;;) {
@@ -366,10 +365,10 @@ Status Session::send(const void* data, std::size_t size, std::chrono::millisecon
         if (header.count < header.capacity) {
             const auto offset = detail::slot_offset(header.write_index, header.max_payload_bytes);
             auto* slot = static_cast<std::uint8_t*>(impl_->mapping.address) + offset;
-            const auto payload_size = static_cast<std::uint32_t>(size);
+            const auto payload_size = static_cast<std::uint32_t>(bytes.size());
             std::memcpy(slot, &payload_size, sizeof(payload_size));
-            if (size != 0) {
-                std::memcpy(slot + sizeof(payload_size), data, size);
+            if (!bytes.empty()) {
+                std::memcpy(slot + sizeof(payload_size), bytes.data(), bytes.size());
             }
             header.write_index = (header.write_index + 1U) % header.capacity;
             ++header.count;

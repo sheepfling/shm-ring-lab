@@ -16,7 +16,7 @@ find_package(Threads REQUIRED)
 add_library(shm_ring_lab
     src/session.cpp
     ${SHM_RING_PLATFORM_SOURCE})
-target_compile_features(shm_ring_lab PUBLIC cxx_std_17)
+target_compile_features(shm_ring_lab PUBLIC cxx_std_20)
 target_include_directories(shm_ring_lab
     PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include
     PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)

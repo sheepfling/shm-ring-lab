@@ -53,7 +53,7 @@ int produce(const std::string& name) {
     require_ok(session.claim_writer(), "claim writer");
     std::string line;
     while (std::getline(std::cin, line)) {
-        const auto status = session.send(line.data(), line.size(), 5s);
+        const auto status = session.send(std::as_bytes(std::span{line}), 5s);
         require_ok(status, "send");
     }
     require_ok(session.close_writer(), "close writer");
@@ -171,7 +171,7 @@ int duplex(const std::string& outgoing_name, const std::string& incoming_name,
             input->lines.pop_front();
             input->ready.notify_one();
         }
-        if (outgoing.send(line.data(), line.size(), 5s) != Status::ok) {
+        if (outgoing.send(std::as_bytes(std::span{line}), 5s) != Status::ok) {
             reader_failed.store(true);
             {
                 std::lock_guard<std::mutex> guard(input->mutex);

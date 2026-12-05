@@ -1,6 +1,10 @@
 # Shared-memory ring lab
 
-A small C++17 project for sending bounded messages between two independent processes. Build it, start a consumer, then feed lines to a producer. Each message is copied through a FIFO shared-memory ring. Duplex communication uses two rings, one per direction.
+A small C++20 project for sending bounded messages between two independent processes. Build it, start a consumer, then feed lines to a producer. Each message is copied through a FIFO shared-memory ring.
+
+The C++ send API takes a non-owning `std::span<const std::byte>`; use `std::as_bytes(std::span{buffer})` for contiguous storage. The caller's bytes only need to remain valid until `send` returns. This does not change the shared-memory frame format.
+
+Duplex communication uses two rings, one per direction.
 
 The first milestone is deliberately SPSC: one writer process and one reader process per ring. It uses operating-system synchronization for correctness; it is not lock-free or zero-copy.
 

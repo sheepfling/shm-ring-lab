@@ -420,14 +420,14 @@ void test_full_timeout_and_idle_peer_death(const std::string& peer) {
         Child consumer(peer, {"claim-wait", name, marker.string()});
         wait_marker(marker);
         const std::uint8_t value = 7;
-        expect(session.send(&value, 1, 500ms) == Status::ok, "first full-test send failed");
-        expect(session.send(&value, 1, 500ms) == Status::ok, "second full-test send failed");
+        expect(session.send(std::as_bytes(std::span{&value, 1}), 500ms) == Status::ok, "first full-test send failed");
+        expect(session.send(std::as_bytes(std::span{&value, 1}), 500ms) == Status::ok, "second full-test send failed");
         const auto start = std::chrono::steady_clock::now();
-        expect(session.send(&value, 1, 150ms) == Status::timeout, "full ring did not apply backpressure");
+        expect(session.send(std::as_bytes(std::span{&value, 1}), 150ms) == Status::timeout, "full ring did not apply backpressure");
         expect(std::chrono::steady_clock::now() - start < 1s, "full-ring timeout was not bounded");
         consumer.terminate(); // registered reader exits without draining the full ring
         const auto dead_start = std::chrono::steady_clock::now();
-        expect(session.send(&value, 1, 150ms) == Status::timeout, "dead idle reader did not remain bounded");
+        expect(session.send(std::as_bytes(std::span{&value, 1}), 150ms) == Status::timeout, "dead idle reader did not remain bounded");
         expect(std::chrono::steady_clock::now() - dead_start < 1s, "dead-peer send exceeded its deadline");
     }
     std::filesystem::remove(marker);
@@ -461,7 +461,7 @@ void test_dead_lock_owner_requires_recreate(const std::string& peer) {
     {
         auto fresh = Session::create(replacement, {2, 16});
         const std::uint8_t value = 4;
-        expect(fresh.send(&value, 1, 200ms) == Status::ok,
+        expect(fresh.send(std::as_bytes(std::span{&value, 1}), 200ms) == Status::ok,
                "fresh-session recreation policy did not restore operation");
     }
     expect(Session::remove(replacement), "cleanup of replacement session failed");
@@ -533,7 +533,7 @@ void test_size_and_frame_validation(const std::string& peer) {
             collision_rejected = true;
         }
         expect(collision_rejected, "exclusive create reused an active name");
-        expect(first.send(nullptr, 0, 100ms) == Status::ok,
+        expect(first.send(std::span<const std::byte>{}, 100ms) == Status::ok,
                "failed duplicate create damaged the original session");
     }
     expect(Session::remove(collision_name), "cleanup after exclusive-create test failed");
@@ -552,12 +552,28 @@ void test_size_and_frame_validation(const std::string& peer) {
     {
         auto session = Session::create(size_name, {2, 4});
         const std::uint8_t oversize[5] = {1, 2, 3, 4, 5};
-        expect(session.send(oversize, sizeof(oversize), 10ms) == Status::too_large,
+        expect(session.send(std::as_bytes(std::span{oversize}), 10ms) == Status::too_large,
                "oversized outgoing frame was accepted");
-        expect(session.send(nullptr, 1, 10ms) == Status::invalid_argument,
-               "null payload with nonzero length was accepted");
-        expect(session.send(nullptr, 0, 10ms) == Status::ok,
+        expect(session.send(std::span<const std::byte>{}, 10ms) == Status::ok,
                "zero-byte frame was rejected");
+        auto empty = session.receive(10ms);
+        expect(empty.status == Status::ok && empty.message.empty(),
+               "zero-byte frame did not round trip");
+
+        std::byte payload[] = {std::byte{0xff}, std::byte{0x00}, std::byte{0xa5},
+                               std::byte{0x80}, std::byte{0x01}, std::byte{0xff}};
+        auto slice = std::span{payload}.subspan(1, 4);
+        expect(session.send(slice, 10ms) == Status::ok,
+               "maximum-sized binary slice was rejected");
+        payload[2] = std::byte{0x42};
+        auto binary = session.receive(10ms);
+        expect(binary.status == Status::ok && binary.message == shm_ring_lab::Message{0x00, 0xa5, 0x80, 0x01},
+               "send did not copy the exact byte slice before returning");
+
+        expect(session.send(shm_ring_lab::Message{0x07}, 10ms) == Status::ok, "Message convenience send failed");
+        auto owned = session.receive(10ms);
+        expect(owned.status == Status::ok && owned.message == shm_ring_lab::Message{0x07},
+               "Message convenience overload changed the payload");
     }
     expect(Session::remove(size_name), "cleanup after size test failed");
 
@@ -597,9 +613,9 @@ void test_size_and_frame_validation(const std::string& peer) {
         auto already_open = Session::open(layout_name);
         Child corrupter(peer, {"corrupt-layout", layout_name});
         wait_success(corrupter, 3s, "protocol-layout injector");
-        expect(owner.send(nullptr, 0, 100ms) == Status::invalid_frame,
+        expect(owner.send(std::span<const std::byte>{}, 100ms) == Status::invalid_frame,
                "already-open session used a corrupted layout");
-        expect(already_open.send(nullptr, 0, 100ms) == Status::peer_failed,
+        expect(already_open.send(std::span<const std::byte>{}, 100ms) == Status::peer_failed,
                "failed session was not rejected after corrupted layout");
         bool rejected = false;
         try {
@@ -665,7 +681,7 @@ void test_size_and_frame_validation(const std::string& peer) {
         auto session = Session::create(index_name, {2, 4});
         Child corrupter(peer, {"corrupt-index", index_name});
         wait_success(corrupter, 3s, "ring-index injector");
-        expect(session.send(nullptr, 0, 100ms) == Status::invalid_frame,
+        expect(session.send(std::span<const std::byte>{}, 100ms) == Status::invalid_frame,
                "out-of-range ring index was not rejected");
         expect(session.receive(100ms).status == Status::peer_failed,
                "session was not failed after a corrupt index");
@@ -772,7 +788,7 @@ void test_duplex_cli_teardown(const std::string& peer, const std::string& demo) 
             auto outgoing = Session::create(clean_outgoing, {2, 4});
             auto incoming = Session::create(clean_incoming, {2, 4});
             const char reply[] = "ack";
-            expect(incoming.send(reply, sizeof(reply) - 1, 100ms) == Status::ok,
+            expect(incoming.send(std::as_bytes(std::span{reply}.first(sizeof(reply) - 1)), 100ms) == Status::ok,
                    "clean duplex control could not queue its inbound message");
             expect(incoming.close_writer(100ms) == Status::ok,
                    "clean duplex control could not close its inbound writer");
@@ -815,7 +831,7 @@ void test_duplex_cli_teardown(const std::string& peer, const std::string& demo) 
                 flooder = std::thread([&] {
                     const std::uint8_t message = 1;
                     while (keep_flooding.load()) {
-                        const auto status = incoming.send(&message, sizeof(message), 100ms);
+                        const auto status = incoming.send(std::as_bytes(std::span{&message, 1}), 100ms);
                         if (status == Status::ok) {
                             successful_flood_sends.fetch_add(1);
                         } else if (status != Status::timeout) {
