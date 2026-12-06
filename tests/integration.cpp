@@ -787,14 +787,23 @@ void test_duplex_cli_teardown(const std::string& peer, const std::string& demo) 
         {
             auto outgoing = Session::create(clean_outgoing, {2, 4});
             auto incoming = Session::create(clean_incoming, {2, 4});
-            const char reply[] = "ack";
-            expect(incoming.send(std::as_bytes(std::span{reply}.first(sizeof(reply) - 1)), 100ms) == Status::ok,
-                   "clean duplex control could not queue its inbound message");
-            expect(incoming.close_writer(100ms) == Status::ok,
-                   "clean duplex control could not close its inbound writer");
             write_text_file(clean_input, "ping\n");
             Child clean(demo, {"duplex", clean_outgoing, clean_incoming},
                         false, clean_input);
+            expect(outgoing.receive(2s).status == Status::ok,
+                   "duplex CLI did not send its input");
+            expect(outgoing.receive(2s).status == Status::closed,
+                   "duplex CLI did not close its outgoing direction at EOF");
+            int premature_exit = 0;
+            expect(!clean.wait_for(150ms, premature_exit),
+                   "duplex CLI exited before its peer could reply");
+            const char reply[] = "ack";
+            for (int frame = 0; frame < 3; ++frame) {
+                expect(incoming.send(std::as_bytes(std::span{reply}.first(sizeof(reply) - 1)), 2s) == Status::ok,
+                       "duplex CLI did not drain a late reply");
+            }
+            expect(incoming.close_writer(100ms) == Status::ok,
+                   "clean duplex control could not close its inbound writer");
             wait_success(clean, 3s, "duplex CLI clean-close control");
         }
         std::filesystem::remove(clean_input);

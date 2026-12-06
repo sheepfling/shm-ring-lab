@@ -182,7 +182,10 @@ int duplex(const std::string& outgoing_name, const std::string& incoming_name,
     }
 
     const auto close_status = outgoing.close_writer();
-    stop_reader.store(true);
+    // EOF closes our outgoing direction only; drain the peer independently.
+    if (!input_eof || close_status != Status::ok || reader_failed.load()) {
+        stop_reader.store(true);
+    }
     if (!input_eof) {
         std::lock_guard<std::mutex> guard(input->mutex);
         input->stop = true;
