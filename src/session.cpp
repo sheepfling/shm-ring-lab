@@ -363,6 +363,8 @@ Status Session::send(std::span<const std::byte> bytes, std::chrono::milliseconds
         if (header.writer_closed != 0) return Status::closed;
 
         if (header.count < header.capacity) {
+            // Publish in one critical section: write the frame before
+            // advancing the index and making the slot visible via count.
             const auto offset = detail::slot_offset(header.write_index, header.max_payload_bytes);
             auto* slot = static_cast<std::uint8_t*>(impl_->mapping.address) + offset;
             const auto payload_size = static_cast<std::uint32_t>(bytes.size());
@@ -409,6 +411,8 @@ ReceiveResult Session::receive(std::chrono::milliseconds timeout) {
                 header.failed = 1;
                 return {Status::invalid_frame, {}};
             }
+            // Copy before freeing the slot: after release, the producer
+            // can reuse this storage immediately.
             Message message(payload_size);
             if (payload_size != 0) {
                 std::memcpy(message.data(), slot + sizeof(payload_size), payload_size);
@@ -417,6 +421,7 @@ ReceiveResult Session::receive(std::chrono::milliseconds timeout) {
             --header.count;
             return {Status::ok, std::move(message)};
         }
+        // A closed writer does not discard anything already in the ring.
         if (header.writer_closed != 0) return {Status::closed, {}};
 
         guard.mapping = nullptr;

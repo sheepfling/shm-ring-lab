@@ -92,6 +92,9 @@ int duplex(const std::string& outgoing_name, const std::string& incoming_name,
     require_ok(outgoing.claim_writer(), "claim outgoing writer");
     require_ok(incoming.claim_reader(), "claim incoming reader");
 
+    // Three local jobs: read stdin into a bounded queue, write it to the
+    // outgoing ring, and keep draining the separate incoming ring.
+    // The local console queue is not one of the shared-memory rings.
     std::atomic<bool> reader_failed{false};
     std::atomic<bool> stop_reader{false};
     auto input = std::make_shared<InputState>();

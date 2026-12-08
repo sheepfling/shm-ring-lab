@@ -51,6 +51,7 @@ void call_one(const std::string& requests, const std::string& replies,
     auto rx = Session::open(replies);
     const std::string request = "add " + std::string(left) + " " + std::string(right);
     require(tx.send(std::as_bytes(std::span{request}), 5s), Status::ok, "send request");
+    // Request EOF affects only that ring. The reply can still arrive later.
     require(tx.close_writer(), Status::ok, "close request writer");
     const auto response = rx.receive(5s);
     require(response.status, Status::ok, "receive reply");

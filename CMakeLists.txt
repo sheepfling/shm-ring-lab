@@ -1,6 +1,8 @@
 cmake_minimum_required(VERSION 3.20)
 project(shm_ring_lab VERSION 0.1.0 LANGUAGES CXX)
 
+option(BUILD_TYPED_EXAMPLES "Build the optional typed message example and codec tests" OFF)
+option(BUILD_FRAGMENT_EXAMPLES "Build the optional fragment and reassembly tests" OFF)
 option(BUILD_BENCHMARKS "Build non-gating benchmark helpers" OFF)
 
 if(WIN32)
@@ -47,6 +49,24 @@ add_test(NAME shm_ring_correctness
 set_tests_properties(shm_ring_correctness PROPERTIES TIMEOUT 90)
 add_test(NAME shm_ring_rpc_example COMMAND shm_ring_tests --rpc-demo $<TARGET_FILE:shm_ring_rpc>)
 set_tests_properties(shm_ring_rpc_example PROPERTIES TIMEOUT 20)
+
+if(BUILD_TYPED_EXAMPLES)
+    target_compile_definitions(shm_ring_tests PRIVATE SHM_RING_TEST_TYPED)
+    add_executable(shm_ring_typed examples/shm_ring_typed.cpp)
+    target_link_libraries(shm_ring_typed PRIVATE shm_ring_lab)
+    add_executable(shm_ring_typed_protocol_tests tests/typed_protocol.cpp)
+    target_compile_features(shm_ring_typed_protocol_tests PRIVATE cxx_std_20)
+    add_test(NAME shm_ring_typed_protocol COMMAND shm_ring_typed_protocol_tests)
+    add_test(NAME shm_ring_typed_example COMMAND shm_ring_tests --typed-demo $<TARGET_FILE:shm_ring_typed>)
+    set_tests_properties(shm_ring_typed_example PROPERTIES TIMEOUT 20)
+endif()
+
+if(BUILD_FRAGMENT_EXAMPLES)
+    target_compile_definitions(shm_ring_tests PRIVATE SHM_RING_TEST_FRAGMENTS)
+    add_test(NAME shm_ring_ordered_channel COMMAND shm_ring_tests --ordered-channel)
+    add_test(NAME shm_ring_ordered_duplex COMMAND shm_ring_tests --ordered-duplex)
+    set_tests_properties(shm_ring_ordered_channel shm_ring_ordered_duplex PROPERTIES TIMEOUT 20)
+endif()
 
 if(BUILD_BENCHMARKS)
     add_executable(shm_ring_bench_peer benchmarks/bench_peer.cpp)

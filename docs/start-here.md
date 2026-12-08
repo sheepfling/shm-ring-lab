@@ -1,5 +1,7 @@
 # Start here: one-way rings, duplex, and RPC
 
+[Try the one-message lab first](lab-path.md), then choose only the extensions you need.
+
 **One SPSC ring goes one way.** SPSC means *single producer, single consumer*:
 one writer and one reader **per ring**. Duplex means two rings pointing in
 opposite directions. RPC is a request/reply convention you build on those two
@@ -84,6 +86,10 @@ SPSC ring. A timeout does not tell you whether the server ran the method, so
 do not retry side-effecting requests blindly.
 
 ## Read next
+
+- [Source tour](source-tour.md): follow one frame through the core, then read the adapters and tests.
+
+- [Typed messages above the ring](typed-messaging.md): discriminated unions, request IDs, wire validation and sizing.
 
 - [One-way tutorial](../README.md#try-one-producer-and-one-consumer): send three lines and compare the result.
 - [Architecture](architecture.md) and [protocol contract](protocol-v1.md): layout, ownership, timeouts and cleanup.
