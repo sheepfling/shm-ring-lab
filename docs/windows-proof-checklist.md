@@ -1,5 +1,7 @@
 # Windows proof checklist (PB-MSI)
 
+See the [December 8 native run](windows-native-evidence.md) for completed same-session checks and the outstanding cross-user/session check.
+
 This checklist is for a native Windows run. Do not treat macOS or Linux results as Windows validation.
 
 ## Prerequisites and build
