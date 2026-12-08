@@ -59,3 +59,19 @@ The bounded lab uses real rings and deliberately skewed arrival order: a
 200-byte variant is split across 64-byte slots, a later complete message
 arrives first, and the consumer observes only the two semantic values in
 order. It additionally checks backpressure, duplicates and gap failure.
+
+A second test, `shm_ring_ordered_duplex`, launches two processes and gives
+each two capacity-two outgoing lanes. Both sides deliberately fill their
+lanes before reading, then alternate a nonblocking send and receive step.
+That avoids the deadlock you'd get by waiting for an entire send before
+draining inbound frames. The test compares the full payload in both directions.
+
+Use this adapter only when a logical message must span slots or lanes.
+The simple typed endpoint does not need a fragment header. The fragment
+transport and the variant codec are separate: `RawBytesCodec` returns the complete bytes
+instead of dispatching a variant.
+Both peers choose the framing mode up front. In the fragment-capable mode,
+the sender decides how many fragments it needs from the encoded byte count,
+not `sizeof(Message)`. With a 64-byte slot and 20-byte fragment header,
+44 encoded bytes take one frame, 45 take two. Above the configured maximum
+it rejects the message before writing any fragments.

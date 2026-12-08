@@ -17,6 +17,15 @@ namespace typed_messages {
 using Clock = std::chrono::steady_clock;
 using Bytes = std::vector<std::byte>;
 using Lanes = std::vector<shm_ring_lab::Session*>;
+
+struct RawBytesCodec {
+    using Message = Bytes;
+    static Bytes encode(const Bytes& message) { return message; }
+    static std::optional<Bytes> decode(std::span<const std::byte> message) {
+        return Bytes(message.begin(), message.end());
+    }
+};
+
 enum class Progress { idle, progressed, busy, rejected, failed };
 enum class ReceiveFailure { gap_timeout, transport, malformed, window, conflicting, decode };
 

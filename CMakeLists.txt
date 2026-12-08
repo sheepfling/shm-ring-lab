@@ -58,7 +58,8 @@ add_test(NAME shm_ring_typed_example COMMAND shm_ring_tests --typed-demo $<TARGE
 set_tests_properties(shm_ring_typed_example PROPERTIES TIMEOUT 20)
 
 add_test(NAME shm_ring_ordered_channel COMMAND shm_ring_tests --ordered-channel)
-set_tests_properties(shm_ring_ordered_channel PROPERTIES TIMEOUT 20)
+add_test(NAME shm_ring_ordered_duplex COMMAND shm_ring_tests --ordered-duplex)
+set_tests_properties(shm_ring_ordered_channel shm_ring_ordered_duplex PROPERTIES TIMEOUT 20)
 
 if(BUILD_BENCHMARKS)
     add_executable(shm_ring_bench_peer benchmarks/bench_peer.cpp)

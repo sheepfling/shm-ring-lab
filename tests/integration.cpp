@@ -2,6 +2,7 @@
 #include "../examples/typed_messages/ordered_channel.hpp"
 
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <chrono>
 #include <cstdint>
@@ -973,6 +974,34 @@ void test_ordered_channel() {
         expect(first_removed && second_removed, "striped session cleanup failed");
     };
     const Blob original{Bytes(200, std::byte{0xab})};
+    exercise([](Session& first, Session& second) {
+        OrderedSender<RawBytesCodec> sender({&first, &second});
+        OrderedReceiver<RawBytesCodec> receiver({&first, &second});
+        const Bytes message(60, std::byte{0xff});
+        expect(sender.submit(message) == Progress::progressed, "submit untyped bytes");
+        expect(sender.pump() == Progress::progressed && sender.pump() == Progress::progressed,
+               "split untyped bytes");
+        expect(receiver.pump() == Progress::progressed && !receiver.try_pop(), "raw partial message leaked");
+        expect(receiver.pump() == Progress::progressed && receiver.try_pop() == message,
+               "reassembled raw bytes differ");
+    });
+    exercise([](Session& first, Session& second) {
+        OrderedSender<SampleCodec> sender({&first, &second}, {.max_message_bytes = 45});
+        OrderedReceiver<SampleCodec> receiver({&first, &second}, {.max_message_bytes = 45});
+        expect(sender.submit(Blob{Bytes(45)}) == Progress::rejected, "oversize encoded value was accepted");
+        expect(sender.submit(Blob{Bytes(43)}) == Progress::progressed, "exact single-fragment limit");
+        expect(sender.pump() == Progress::progressed && sender.pump() == Progress::idle, "44 bytes require one fragment");
+        expect(receiver.pump() == Progress::progressed && receiver.try_pop().has_value(), "44 bytes did not decode");
+        expect(sender.submit(Blob{Bytes(44)}) == Progress::progressed, "one byte over fragment limit");
+        expect(sender.pump() == Progress::progressed && sender.pump() == Progress::progressed &&
+               sender.pump() == Progress::idle, "45 bytes require two fragments");
+        expect(receiver.pump() == Progress::progressed && !receiver.try_pop(), "partial message delivered");
+        expect(receiver.pump() == Progress::progressed && receiver.try_pop().has_value(), "45 bytes did not decode");
+        const auto old = SampleCodec::encode(Ping{});
+        expect(first.send(striped::fragment(0, 1, 0, old), 10ms) == Status::ok, "inject old sequence");
+        expect(receiver.pump() == Progress::idle && receiver.pump() == Progress::idle &&
+               !receiver.try_pop() && !receiver.failed(), "old sequence was delivered twice");
+    });
     exercise([&](Session& first, Session& second) {
         OrderedSender<SampleCodec> sender({&first, &second});
         OrderedReceiver<SampleCodec> receiver({&first, &second});
@@ -1054,9 +1083,92 @@ void test_ordered_channel() {
     });
 }
 
+void exchange_ordered(typed_messages::Lanes outgoing, typed_messages::Lanes incoming,
+                      const std::filesystem::path& ready, const std::filesystem::path& peer_ready,
+                      std::byte mine, std::byte peer) {
+    using namespace typed_messages;
+    OrderedSender<SampleCodec> sender(std::move(outgoing));
+    OrderedReceiver<SampleCodec> receiver(std::move(incoming));
+    const Bytes payload(220, mine); // With the kind byte, six fragments over 44-byte chunks.
+    expect(sender.submit(Blob{payload}) == Progress::progressed, "submit duplex payload");
+    for (int i = 0; i < 4; ++i) expect(sender.pump() == Progress::progressed, "fill duplex lanes");
+    expect(sender.pump() == Progress::busy, "duplex send did not encounter backpressure");
+    write_text_file(ready, "ready");
+    wait_marker(peer_ready); // Both directions are now blocked until someone reads.
+
+    const Bytes expected(220, peer);
+    const auto deadline = Clock::now() + 3s;
+    bool sent = false;
+    bool received = false;
+    while (Clock::now() < deadline) {
+        const auto outgoing_status = sender.pump();
+        const auto incoming_status = receiver.pump();
+        expect(outgoing_status != Progress::failed && incoming_status != Progress::failed,
+               "duplex ordered channel failed");
+        sent = sent || outgoing_status == Progress::idle;
+        if (auto message = receiver.try_pop()) {
+            expect(!received && std::get<Blob>(*message).bytes == expected, "changed or duplicate duplex payload");
+            received = true;
+        }
+        if (sent && received) return;
+        if (outgoing_status != Progress::progressed && incoming_status != Progress::progressed) {
+            std::this_thread::sleep_for(1ms);
+        }
+    }
+    throw std::runtime_error("duplex pumps did not make progress before the deadline");
+}
+
+void test_ordered_duplex(const std::string& executable) {
+    const std::array names{unique_name(), unique_name(), unique_name(), unique_name()};
+    const auto ready = marker_path(names[0]);
+    const auto peer_ready = marker_path(names[2]);
+    const auto cleanup = [&] {
+        std::filesystem::remove(ready);
+        std::filesystem::remove(peer_ready);
+        bool ok = true;
+        for (const auto& name : names) ok = Session::remove(name) && ok;
+        return ok;
+    };
+    try {
+        constexpr shm_ring_lab::Options config{.capacity = 2, .max_payload_bytes = 64};
+        auto outgoing0 = Session::create(names[0], config);
+        auto outgoing1 = Session::create(names[1], config);
+        auto incoming0 = Session::create(names[2], config);
+        auto incoming1 = Session::create(names[3], config);
+        Child peer(executable, {"--ordered-duplex-peer", names[2], names[3], names[0], names[1],
+                                peer_ready.string(), ready.string()}, true);
+        exchange_ordered({&outgoing0, &outgoing1}, {&incoming0, &incoming1}, ready, peer_ready,
+                         std::byte{0x12}, std::byte{0x34});
+        wait_success(peer, 5s, "ordered duplex peer");
+    } catch (...) {
+        (void)cleanup();
+        throw;
+    }
+    expect(cleanup(), "ordered duplex cleanup failed");
+}
+
 } // namespace
 
 int main(int argc, char** argv) {
+    if ((argc == 2 && std::string(argv[1]) == "--ordered-duplex") ||
+        (argc == 8 && std::string(argv[1]) == "--ordered-duplex-peer")) {
+        try {
+            if (argc == 2) {
+                test_ordered_duplex(std::filesystem::absolute(argv[0]).string());
+            } else {
+                auto outgoing0 = Session::open(argv[2]);
+                auto outgoing1 = Session::open(argv[3]);
+                auto incoming0 = Session::open(argv[4]);
+                auto incoming1 = Session::open(argv[5]);
+                exchange_ordered({&outgoing0, &outgoing1}, {&incoming0, &incoming1},
+                                 argv[6], argv[7], std::byte{0x34}, std::byte{0x12});
+            }
+            return 0;
+        } catch (const std::exception& error) {
+            std::cerr << "Ordered duplex: " << error.what() << '\n';
+            return 1;
+        }
+    }
     if (argc == 2 && std::string(argv[1]) == "--ordered-channel") {
         try {
             test_ordered_channel();
