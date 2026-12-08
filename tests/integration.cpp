@@ -917,9 +917,36 @@ void test_rpc_example(const std::string& rpc) {
     expect(requests_removed && replies_removed, "RPC cleanup failed");
 }
 
+void test_typed_example(const std::string& demo) {
+    const auto requests = unique_name();
+    const auto replies = unique_name();
+    try {
+        Child server(demo, {"serve", requests, replies}, true);
+        Child client(demo, {"call", requests, replies}, true);
+        wait_success(client, 10s, "typed example client");
+        wait_success(server, 3s, "typed example server");
+    } catch (...) {
+        (void)Session::remove(requests);
+        (void)Session::remove(replies);
+        throw;
+    }
+    const bool requests_removed = Session::remove(requests);
+    const bool replies_removed = Session::remove(replies);
+    expect(requests_removed && replies_removed, "typed example cleanup failed");
+}
+
 } // namespace
 
 int main(int argc, char** argv) {
+    if (argc == 3 && std::string(argv[1]) == "--typed-demo") {
+        try {
+            test_typed_example(argv[2]);
+            return 0;
+        } catch (const std::exception& error) {
+            std::cerr << "Typed example: " << error.what() << '\n';
+            return 1;
+        }
+    }
     if (argc == 3 && std::string(argv[1]) == "--rpc-demo") {
         try {
             test_rpc_example(argv[2]);

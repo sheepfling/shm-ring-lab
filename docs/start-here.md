@@ -85,6 +85,8 @@ do not retry side-effecting requests blindly.
 
 ## Read next
 
+- [Typed messages above the ring](typed-messaging.md): discriminated unions, request IDs, wire validation and sizing.
+
 - [One-way tutorial](../README.md#try-one-producer-and-one-consumer): send three lines and compare the result.
 - [Architecture](architecture.md) and [protocol contract](protocol-v1.md): layout, ownership, timeouts and cleanup.
 - [V1 ABI and lifecycle decision](v1-contract.md): why this is same-build IPC, not a portable file or recovery protocol.

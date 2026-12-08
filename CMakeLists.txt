@@ -36,6 +36,9 @@ target_link_libraries(shm_ring_demo PRIVATE shm_ring_lab)
 add_executable(shm_ring_rpc examples/shm_ring_rpc.cpp)
 target_link_libraries(shm_ring_rpc PRIVATE shm_ring_lab)
 
+add_executable(shm_ring_typed examples/shm_ring_typed.cpp)
+target_link_libraries(shm_ring_typed PRIVATE shm_ring_lab)
+
 enable_testing()
 add_executable(shm_ring_test_peer tests/test_peer.cpp)
 target_include_directories(shm_ring_test_peer PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
@@ -47,6 +50,12 @@ add_test(NAME shm_ring_correctness
 set_tests_properties(shm_ring_correctness PROPERTIES TIMEOUT 90)
 add_test(NAME shm_ring_rpc_example COMMAND shm_ring_tests --rpc-demo $<TARGET_FILE:shm_ring_rpc>)
 set_tests_properties(shm_ring_rpc_example PROPERTIES TIMEOUT 20)
+
+add_executable(shm_ring_typed_protocol_tests tests/typed_protocol.cpp)
+target_compile_features(shm_ring_typed_protocol_tests PRIVATE cxx_std_20)
+add_test(NAME shm_ring_typed_protocol COMMAND shm_ring_typed_protocol_tests)
+add_test(NAME shm_ring_typed_example COMMAND shm_ring_tests --typed-demo $<TARGET_FILE:shm_ring_typed>)
+set_tests_properties(shm_ring_typed_example PROPERTIES TIMEOUT 20)
 
 if(BUILD_BENCHMARKS)
     add_executable(shm_ring_bench_peer benchmarks/bench_peer.cpp)
