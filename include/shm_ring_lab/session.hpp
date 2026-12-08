@@ -17,6 +17,9 @@ struct Options {
     std::uint32_t max_payload_bytes = 4096;
 };
 
+// Results describe ring operations, not application acknowledgments.
+// 'timeout' does not diagnose peer death. 'closed' is graceful writer close
+// (after drain when receiving); 'peer_failed' means this session is unusable.
 enum class Status {
     ok,
     timeout,
@@ -30,6 +33,7 @@ enum class Status {
 
 const char* to_string(Status status) noexcept;
 
+// The message owns a copy and is meaningful only when status is ok.
 struct ReceiveResult {
     Status status = Status::timeout;
     Message message;
@@ -60,7 +64,8 @@ public:
     Status claim_reader(std::chrono::milliseconds timeout = std::chrono::seconds(1));
 
     // Bytes are copied synchronously. Keep the view valid until send returns.
-    // An empty view sends a valid zero-byte message.
+    // An empty view sends a valid zero-byte message. A nonpositive timeout
+    // makes a nonblocking attempt; it does not wait for space or the lock.
     Status send(std::span<const std::byte> bytes, std::chrono::milliseconds timeout);
     Status send(const Message& message, std::chrono::milliseconds timeout);
     ReceiveResult receive(std::chrono::milliseconds timeout);

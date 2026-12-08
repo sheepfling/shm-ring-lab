@@ -22,6 +22,8 @@ struct SharedHeader {
     std::uint64_t mapping_size;
     std::uint32_t capacity;
     std::uint32_t max_payload_bytes;
+    // Access under the OS lock. Indices wrap; count distinguishes full
+    // from empty when the indices are equal.
     std::uint32_t read_index;
     std::uint32_t write_index;
     std::uint32_t count;
@@ -32,6 +34,7 @@ struct SharedHeader {
     std::uint64_t reader_pid;
 };
 
+// Actual frame length; the reserved payload space is fixed at creation.
 struct SlotHeader {
     std::uint32_t size;
 };

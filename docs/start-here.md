@@ -87,6 +87,8 @@ do not retry side-effecting requests blindly.
 
 ## Read next
 
+- [Source tour](source-tour.md): follow one frame through the core, then read the adapters and tests.
+
 - [Typed messages above the ring](typed-messaging.md): discriminated unions, request IDs, wire validation and sizing.
 
 - [One-way tutorial](../README.md#try-one-producer-and-one-consumer): send three lines and compare the result.

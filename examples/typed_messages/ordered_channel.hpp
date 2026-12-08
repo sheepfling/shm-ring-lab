@@ -83,6 +83,8 @@ public:
     explicit OrderedSender(Lanes lanes, ChannelLimits limits = {})
         : lanes_(std::move(lanes)), limits_(limits), chunk_(striped::chunk_size(lanes_, limits_)) {}
 
+    // Admission only: no fragment is sent until pump(). The caller retains
+    // responsibility for its end-to-end deadline and any application ACK.
     Progress submit(const Message& message) {
         if (failed_ || sequence_ == striped::sequence_limit) return Progress::failed;
         if (!pending_.empty()) return Progress::busy;
@@ -245,6 +247,8 @@ private:
         return failed_ ? Progress::failed : Progress::progressed;
     }
 
+    // Decode only a complete head sequence. A completed later assembly is
+    // not an application event, even if its wire bytes are already valid.
     void promote(Clock::time_point now) {
         if (failed_) return;
         while (ready_.size() < limits_.sequence_window) {
