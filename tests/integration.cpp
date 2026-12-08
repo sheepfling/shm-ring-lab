@@ -891,9 +891,44 @@ void test_duplex_cli_teardown(const std::string& peer, const std::string& demo) 
            "duplex CLI returned success after its outbound send timed out");
 }
 
+void test_rpc_example(const std::string& rpc) {
+    const auto requests = unique_name();
+    const auto replies = unique_name();
+    try {
+        Child server(rpc, {"serve", requests, replies}, true);
+        auto tx = Session::open(requests);
+        auto rx = Session::open(replies);
+        const std::string request = "add 20 22";
+        expect(tx.send(std::as_bytes(std::span{request}), 2s) == Status::ok, "send RPC request");
+        expect(tx.close_writer() == Status::ok, "close RPC request writer");
+        const auto response = rx.receive(2s);
+        expect(response.status == Status::ok &&
+                   std::string(response.message.begin(), response.message.end()) == "OK 42",
+               "unexpected RPC response");
+        expect(rx.receive(2s).status == Status::closed, "RPC reply stream did not close");
+        wait_success(server, 3s, "RPC server");
+    } catch (...) {
+        (void)Session::remove(requests);
+        (void)Session::remove(replies);
+        throw;
+    }
+    const bool requests_removed = Session::remove(requests);
+    const bool replies_removed = Session::remove(replies);
+    expect(requests_removed && replies_removed, "RPC cleanup failed");
+}
+
 } // namespace
 
 int main(int argc, char** argv) {
+    if (argc == 3 && std::string(argv[1]) == "--rpc-demo") {
+        try {
+            test_rpc_example(argv[2]);
+            return 0;
+        } catch (const std::exception& error) {
+            std::cerr << "RPC example: " << error.what() << '\n';
+            return 1;
+        }
+    }
     struct TestCase {
         const char* id;
         const char* description;

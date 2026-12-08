@@ -2,7 +2,7 @@
 
 ## Shared layout
 
-Each named session maps one fixed-size region. The beginning contains a magic value (`SHMRING1`), protocol version, native header size, expected mapping size, slot capacity, maximum payload, ring indices/count, writer-closed and failed flags, and writer/reader process IDs. The rest contains `capacity` fixed-width slot headers followed by each slot's reserved payload bytes. Slots contain a 32-bit byte length and copied payload bytes. No pointer, `std::string`, vector, virtual object, or process-local handle is shared.
+Each named session maps one fixed-size region and transports messages in one direction. The beginning contains a magic value (`SHMRING1`), protocol version, native header size, expected mapping size, slot capacity, maximum payload, ring indices/count, writer-closed and failed flags, and writer/reader process IDs. The rest contains `capacity` fixed-width slot headers followed by each slot's reserved payload bytes. Slots contain a 32-bit byte length and copied payload bytes. No pointer, `std::string`, vector, virtual object, or process-local handle is shared.
 
 V1 validates the magic, version, header size, mapping size, limits, and ring indices before use. A version or layout mismatch is rejected; V1 does not migrate data. The structure uses fixed-width fields, but native structure padding is part of the transient ABI and checked with `header_size`. Both processes must use matching architecture/compiler ABI and this protocol implementation. A session is not a file format and is not meant to survive reboot, OS changes, or mixed 32/64-bit participants.
 
@@ -20,7 +20,7 @@ On Windows an opener initially maps only the fixed header prefix, validates the 
 
 ## Ordering, pressure, and close
 
-The ring is FIFO. A successful `send` publishes one complete frame; a successful `receive` returns one whole frame. Empty reads and full writes poll under a short lock, releasing it between attempts, and stop at the caller's steady-clock deadline. There is no unbounded wait API. A zero-byte message is valid. A null data pointer with nonzero length is invalid. An outgoing message above the configured maximum returns `too_large`; a stored length above the maximum marks the session failed and returns `invalid_frame`.
+The ring is FIFO. A successful `send` publishes one complete frame; a successful `receive` returns one whole frame. Empty reads and full writes poll under a short lock, releasing it between attempts, and stop at the caller's steady-clock deadline. There is no unbounded wait API. A zero-byte message is valid. The C++ API accepts a byte span (or the convenience `Message` container). An outgoing message above the configured maximum returns `too_large`; a stored length above the maximum marks the session failed and returns `invalid_frame`.
 
 `close_writer` blocks subsequent writes and preserves already queued frames. The reader drains those frames and then receives `closed`. If a writer exits without closing, a waiting reader eventually gets `timeout`; the protocol has no implicit end-of-stream on process exit.
 
@@ -34,5 +34,7 @@ The ring is FIFO. A successful `send` publishes one complete frame; a successful
 - `Session::remove` is explicit and cannot observe remote mapping references. On POSIX, unlinking does not detach existing mappings and allows another process to create a new object with that logical name. Only call it after all peers have exited and cannot reopen the name. Session destructors never unlink.
 
 ## Deliberate limits
+
+The [V1 ABI and lifecycle decision](v1-contract.md) records why these limits are intentional.
 
 V1 is SPSC per direction only: no MPMC claims, process-shared pointers, durable replay, live resize, cross-host shared memory, crash repair, or lock-free path. These are outside the correctness milestone.

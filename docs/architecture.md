@@ -1,5 +1,7 @@
 # Architecture
 
+New to rings? Start with the [simplex, duplex and RPC quickstart](start-here.md).
+
 ```mermaid
 flowchart LR
     subgraph A[Process A]
