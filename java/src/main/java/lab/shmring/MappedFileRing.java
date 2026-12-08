@@ -17,7 +17,6 @@ import java.time.Duration;
 import java.util.EnumSet;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.locks.ReentrantLock;
-import java.util.concurrent.locks.ReentrantReadWriteLock;
 
 /** Shared mapped-file SPSC ring. The file layout is private to this Java implementation. */
 public final class MappedFileRing implements AutoCloseable {
@@ -38,16 +37,15 @@ public final class MappedFileRing implements AutoCloseable {
     private static final int WRITE_SEQUENCE = 16;
     private static final int READ_SEQUENCE = 24;
     private static final int WRITER_CLOSED = 32;
-    // JVM FileLocks are process-wide and may be addressed through path aliases.
-    // Serialize every mapped-ring file-lock critical section, but release this lock
-    // while waiting for capacity or a cross-process file lock.
-    private static final ReentrantLock PROCESS_FILE_LOCK = new ReentrantLock();
-    private static final ReentrantReadWriteLock PROCESS_LIFECYCLE = new ReentrantReadWriteLock(true);
+    // An alias channel closing can interfere with a JVM-wide FileLock. Use one
+    // fair gate for channel close and each individual FileLock attempt/section.
+    // Never retain it across capacity, data, or OS lock polling waits.
+    private static final ReentrantLock PROCESS_GATE = new ReentrantLock(true);
 
     private final FileChannel channel;
     private final int capacity;
     private final int maxPayload;
-    private MappedByteBuffer mapping;
+    private volatile MappedByteBuffer mapping;
 
     private MappedFileRing(FileChannel channel, MappedByteBuffer mapping, int capacity, int maxPayload) {
         this.channel = channel;
@@ -113,30 +111,21 @@ public final class MappedFileRing implements AutoCloseable {
     }
 
     private static void closeChannelSafely(FileChannel channel) throws IOException {
-        PROCESS_LIFECYCLE.writeLock().lock();
+        PROCESS_GATE.lock();
         try {
             channel.close();
         } finally {
-            PROCESS_LIFECYCLE.writeLock().unlock();
+            PROCESS_GATE.unlock();
         }
     }
 
     public int capacity() { return capacity; }
     public int maxPayloadBytes() { return maxPayload; }
 
-    static boolean hasActiveFileLockSectionForTest() { return PROCESS_FILE_LOCK.isLocked(); }
+    static boolean hasActiveFileLockSectionForTest() { return PROCESS_GATE.isLocked(); }
 
     public Status send(byte[] payload, Duration timeout) throws IOException, InterruptedException {
-        PROCESS_LIFECYCLE.readLock().lock();
-        try {
-            currentMapping();
-            return sendWhileOpen(payload, timeout);
-        } finally {
-            PROCESS_LIFECYCLE.readLock().unlock();
-        }
-    }
-
-    private Status sendWhileOpen(byte[] payload, Duration timeout) throws IOException, InterruptedException {
+        currentMapping(); // Fast closed-handle check; rechecked under the gate before use.
         if (payload == null) return Status.INVALID_ARGUMENT;
         if (payload.length > maxPayload) return Status.TOO_LARGE;
         long deadline = deadline(timeout);
@@ -162,16 +151,7 @@ public final class MappedFileRing implements AutoCloseable {
     }
 
     public Receive receive(Duration timeout) throws IOException, InterruptedException {
-        PROCESS_LIFECYCLE.readLock().lock();
-        try {
-            currentMapping();
-            return receiveWhileOpen(timeout);
-        } finally {
-            PROCESS_LIFECYCLE.readLock().unlock();
-        }
-    }
-
-    private Receive receiveWhileOpen(Duration timeout) throws IOException, InterruptedException {
+        currentMapping(); // Fast closed-handle check; rechecked under the gate before use.
         long deadline = deadline(timeout);
         int stride = Integer.BYTES + maxPayload;
         while (true) {
@@ -197,16 +177,7 @@ public final class MappedFileRing implements AutoCloseable {
     }
 
     public Status closeWriter(Duration timeout) throws IOException, InterruptedException {
-        PROCESS_LIFECYCLE.readLock().lock();
-        try {
-            currentMapping();
-            return closeWriterWhileOpen(timeout);
-        } finally {
-            PROCESS_LIFECYCLE.readLock().unlock();
-        }
-    }
-
-    private Status closeWriterWhileOpen(Duration timeout) throws IOException, InterruptedException {
+        currentMapping(); // Fast closed-handle check; rechecked under the gate before use.
         long deadline = deadline(timeout);
         try (Guard guard = lockUntil(deadline)) {
             if (guard == null) return Status.TIMEOUT;
@@ -250,24 +221,26 @@ public final class MappedFileRing implements AutoCloseable {
     private Guard lockUntil(long deadline) throws IOException, InterruptedException {
         while (true) {
             long remaining = deadline - System.nanoTime();
-            boolean localAcquired = remaining <= 0
-                    ? PROCESS_FILE_LOCK.tryLock()
-                    : PROCESS_FILE_LOCK.tryLock(remaining, TimeUnit.NANOSECONDS);
+            // The timed form with zero wait respects queued close calls without blocking.
+            boolean localAcquired = PROCESS_GATE.tryLock(Math.max(0, remaining), TimeUnit.NANOSECONDS);
             if (!localAcquired) return null;
+            boolean handedOff = false;
             try {
+                currentMapping();
                 // This is cooperative interprocess serialization. Java does not define
                 // a mapped-buffer happens-before edge across JVMs; supported filesystems
                 // must provide coherent shared mappings and honor this native file lock.
                 FileLock lock = channel.tryLock(0, 1, false);
-                if (lock != null) return new Guard(lock, PROCESS_FILE_LOCK);
+                if (lock != null) {
+                    handedOff = true;
+                    return new Guard(lock, PROCESS_GATE);
+                }
             } catch (OverlappingFileLockException ignored) {
-                // MappedFileRing peers use PROCESS_FILE_LOCK, independent of path aliases.
+                // MappedFileRing peers use PROCESS_GATE, independent of path aliases.
                 // An external same-JVM channel may still hold an overlapping FileLock.
-            } catch (IOException | RuntimeException error) {
-                PROCESS_FILE_LOCK.unlock();
-                throw error;
+            } finally {
+                if (!handedOff) PROCESS_GATE.unlock();
             }
-            PROCESS_FILE_LOCK.unlock();
             if (!pauseUntil(deadline)) return null;
         }
     }
@@ -301,19 +274,18 @@ public final class MappedFileRing implements AutoCloseable {
     }
 
     @Override public void close() throws IOException {
-        PROCESS_LIFECYCLE.writeLock().lock();
+        PROCESS_GATE.lock();
         try {
             MappedByteBuffer map = mapping;
             if (map == null) return;
-            // File locks are held on behalf of the JVM. The process-wide lifecycle
-            // write lock ensures no MappedFileRing operation, including through an
-            // alias path, can hold a lock while this channel closes.
+            // The same gate excludes all active file-lock sections, including aliases.
+            // An operation between attempts will recheck this handle before using it.
             channel.close();
             mapping = null;
             // Java 17 has no supported deterministic unmap API; delete only after all
             // participating JVMs have exited, especially on Windows.
         } finally {
-            PROCESS_LIFECYCLE.writeLock().unlock();
+            PROCESS_GATE.unlock();
         }
     }
 }

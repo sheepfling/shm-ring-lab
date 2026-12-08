@@ -80,6 +80,66 @@ public final class MappedMain {
         }
         System.out.println("PASS mapped-file FIFO, wraparound, deadlines, validation, and close");
         concurrentCloseTest(path.resolveSibling("close-race.mapped"));
+        unrelatedCloseDuringPoll(path.resolveSibling("close-during-poll.mapped"));
+    }
+
+    private static void unrelatedCloseDuringPoll(Path path) throws Exception {
+        try (MappedFileRing ring = MappedFileRing.create(path, 2, 16)) {
+            MappedFileRing unrelated = MappedFileRing.create(
+                    path.resolveSibling("unrelated-close.mapped"), 2, 16);
+            AtomicReference<MappedFileRing.Receive> result = new AtomicReference<>();
+            AtomicReference<Throwable> failure = new AtomicReference<>();
+            CountDownLatch closed = new CountDownLatch(1);
+            Thread receiver = new Thread(() -> {
+                try {
+                    result.set(ring.receive(OP_TIMEOUT));
+                } catch (Exception error) {
+                    failure.set(error);
+                }
+            }, "mapped-waiting-receiver");
+            Thread closer = new Thread(() -> {
+                try {
+                    unrelated.close();
+                } catch (Exception error) {
+                    failure.set(error);
+                } finally {
+                    closed.countDown();
+                }
+            }, "mapped-unrelated-closer");
+            receiver.start();
+            try {
+                long started = System.nanoTime();
+                while (!Arrays.stream(receiver.getStackTrace())
+                        .anyMatch(frame -> frame.getClassName().equals(MappedFileRing.class.getName())
+                                && frame.getMethodName().equals("pauseUntil"))
+                        && elapsedMillis(started) < 1_000) {
+                    Thread.sleep(1);
+                }
+                require(elapsedMillis(started) < 1_000, "receiver never entered the empty-ring wait");
+                closer.start();
+                require(closed.await(750, TimeUnit.MILLISECONDS),
+                        "unrelated close waited behind empty-ring receive");
+                require(result.get() == null, "empty receiver finished before the producer ran");
+                long sendStart = System.nanoTime();
+                MappedFileRing.Status sent;
+                do {
+                    sent = ring.send(bytes("wake"), Duration.ZERO);
+                    if (sent == MappedFileRing.Status.TIMEOUT) Thread.sleep(1);
+                } while (sent == MappedFileRing.Status.TIMEOUT && elapsedMillis(sendStart) < 100);
+                require(sent == MappedFileRing.Status.OK, "zero-timeout producer could not deliver");
+                require(elapsedMillis(sendStart) < 750, "zero-timeout producer blocked");
+                receiver.join(1_000);
+                require(!receiver.isAlive(), "receiver did not wake after send");
+                require(failure.get() == null, "concurrent receive or close failed: " + failure.get());
+                require(result.get() != null && text(result.get()).equals("wake"), "wrong wake payload");
+            } finally {
+                receiver.interrupt();
+                receiver.join(3_500);
+                closer.join(3_500);
+                unrelated.close();
+            }
+        }
+        System.out.println("PASS unrelated close and zero-timeout producer during empty receive");
     }
 
     private static void concurrentCloseTest(Path path) throws Exception {
@@ -247,6 +307,10 @@ public final class MappedMain {
             String scenarioOutput = await("mapped scenario", localTest, Duration.ofSeconds(10));
             require(scenarioOutput.contains("PASS alias close waited for active 16 MiB write"),
                     "mapped close-race regression did not report its pass");
+            require(scenarioOutput.contains("PASS unrelated close and zero-timeout producer"),
+                    "mapped timeout regression did not report its pass");
+            Files.delete(directory.resolve("close-during-poll.mapped"));
+            Files.delete(directory.resolve("unrelated-close.mapped"));
             Files.delete(local); // subprocess exit proves its mapping lifetime has ended
             Files.delete(directory.resolve("close-race.mapped"));
             Files.delete(directory.resolve("close-race-alias.mapped"));
@@ -292,6 +356,8 @@ public final class MappedMain {
             Files.deleteIfExists(ready);
             Files.deleteIfExists(session);
             Files.deleteIfExists(local);
+            Files.deleteIfExists(directory.resolve("close-during-poll.mapped"));
+            Files.deleteIfExists(directory.resolve("unrelated-close.mapped"));
             Files.deleteIfExists(directory.resolve("close-race.mapped"));
             Files.deleteIfExists(directory.resolve("close-race-alias.mapped"));
             Files.deleteIfExists(directory.resolve("large.mapped"));
