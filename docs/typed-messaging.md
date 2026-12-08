@@ -12,7 +12,7 @@ Application value -> encode -> outgoing ring
 
 ## Try it
 
-Build as in [Start Here](start-here.md). Run a server in one terminal:
+Build as in [Start Here](start-here.md), adding `-DBUILD_TYPED_EXAMPLES=ON` at configure time. Run a server in one terminal:
 
 ```sh
 ./build/shm_ring_typed serve typed-req typed-reply

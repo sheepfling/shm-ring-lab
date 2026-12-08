@@ -27,7 +27,7 @@ struct RawBytesCodec {
 };
 
 enum class Progress { idle, progressed, busy, rejected, failed };
-enum class ReceiveFailure { gap_timeout, transport, malformed, window, conflicting, decode };
+enum class ReceiveFailure { gap_timeout, transport, malformed, conflicting, decode };
 
 struct ChannelLimits {
     std::uint32_t max_message_bytes = 1024 * 1024;
@@ -134,7 +134,8 @@ public:
     using Message = typename Codec::Message;
 
     explicit OrderedReceiver(Lanes lanes, ChannelLimits limits = {})
-        : lanes_(std::move(lanes)), limits_(limits), chunk_(striped::chunk_size(lanes_, limits_)) {}
+        : lanes_(std::move(lanes)), limits_(limits), chunk_(striped::chunk_size(lanes_, limits_)),
+          deferred_(lanes_.size()) {}
 
     // Poll exactly one lane without blocking; empty lanes do not stop the rotation.
     Progress pump(Clock::time_point now = Clock::now()) {
@@ -147,6 +148,13 @@ public:
         if (ready_.size() >= limits_.sequence_window) return Progress::busy;
         const auto lane = cursor_;
         cursor_ = (cursor_ + 1) % lanes_.size();
+        auto& deferred = deferred_[lane];
+        if (!deferred.empty()) {
+            const auto sequence = detail::read(deferred, 4, 8);
+            if (sequence >= next_ && sequence - next_ >= limits_.sequence_window) return Progress::idle;
+            auto frame = std::exchange(deferred, {});
+            return ingest(frame, lane, now);
+        }
         const auto result = lanes_[lane]->receive(0ms);
         if (result.status == Status::timeout) return Progress::idle;
         if (result.status != Status::ok) return fail(ReceiveFailure::transport);
@@ -190,6 +198,7 @@ private:
         failed_ = true;
         failure_ = reason;
         waiting_.clear();
+        for (auto& frame : deferred_) frame.clear();
         gap_since_.reset();
         return Progress::failed;
     }
@@ -211,7 +220,13 @@ private:
         const auto payload = frame.subspan(striped::header_bytes);
         if (payload.size() != std::min(chunk_, total - start)) return fail(ReceiveFailure::malformed);
         if (sequence < next_) return Progress::idle;
-        if (sequence - next_ >= limits_.sequence_window) return fail(ReceiveFailure::window);
+        if (sequence - next_ >= limits_.sequence_window) {
+            // Per-lane FIFO means this frame cannot hide an earlier frame on
+            // this same lane. Pause just this lane and keep draining the others.
+            deferred_[lane].assign(frame.begin(), frame.end());
+            promote(now);
+            return Progress::busy;
+        }
         auto it = waiting_.find(sequence);
         if (it == waiting_.end()) {
             it = waiting_.emplace(sequence, Assembly{Bytes(total), std::vector<bool>(count), count}).first;
@@ -247,7 +262,9 @@ private:
         }
         const auto next = waiting_.find(next_);
         // A fully assembled front blocked only by our own queue is not a wire gap.
-        if (ready_.size() >= limits_.sequence_window || waiting_.empty() ||
+        const bool any_deferred = std::any_of(deferred_.begin(), deferred_.end(),
+                                              [](const Bytes& frame) { return !frame.empty(); });
+        if (ready_.size() >= limits_.sequence_window || (waiting_.empty() && !any_deferred) ||
             (next != waiting_.end() && next->second.remaining == 0)) {
             gap_since_.reset();
         } else if (!gap_since_) {
@@ -259,6 +276,7 @@ private:
     ChannelLimits limits_;
     std::size_t chunk_;
     std::map<std::uint64_t, Assembly> waiting_;
+    std::vector<Bytes> deferred_;
     std::deque<Message> ready_;
     std::optional<ReceiveFailure> failure_;
     std::optional<Clock::time_point> gap_since_;

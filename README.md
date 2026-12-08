@@ -6,7 +6,8 @@ The C++ send API takes a non-owning `std::span<const std::byte>`; use `std::as_b
 
 **New here? [Start with the quickstart](docs/start-here.md).** One SPSC ring is
 one-way. Duplex uses two rings, one per direction. The quickstart builds and
-runs a two-process request/reply example.
+runs a two-process request/reply example. For the smallest working setup
+and the opt-in adapters, follow the [lab path](docs/lab-path.md).
 
 The first milestone is deliberately SPSC: one writer process and one reader process per ring. It uses operating-system synchronization for correctness; it is not lock-free or zero-copy.
 

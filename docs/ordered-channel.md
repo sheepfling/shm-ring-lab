@@ -37,13 +37,15 @@ queue. Do not assume it runs on another worker or retries on exception.
   size and agreed chunk size. This example uses no checksum, handshake or ACK.
 - Receive polls rotate across lanes. A complete later message waits until the
   earlier one arrives. An identical fragment within an active assembly is
-  ignored; conflicting fragments, malformed headers, a message outside the
-  sequence window, or expired gaps fail the direction without skipping data.
+  ignored; conflicting fragments, malformed headers, or expired gaps fail
+  the direction without skipping data. A valid frame ahead of the sequence
+  window is parked while other lanes continue draining the missing head.
   A fragment for an already promoted sequence is stale, not a new delivery.
 - Memory is bounded by the configured maximum encoded message size and
   sequence window: at most one active outgoing encoded message, at most
   one reassembly per sequence in the window, and no more than one window
-  of decoded values queued for the app. The trusted codec controls decoded
+  of decoded values queued for the app. Each lane can park at most one
+  slot-sized frame ahead of the window. The trusted codec controls decoded
   object size. Defaults are 1 MiB per encoded message, eight sequences,
   and a one-second receive gap budget. A full semantic queue pauses polling
   and propagates backpressure instead of treating the consumer as a lost
@@ -54,7 +56,8 @@ queue. Do not assume it runs on another worker or retries on exception.
   concurrently requires external scheduling. Start a fresh session after
   failure, not an implicit retry or a guessed resume point.
 
-Run `ctest --test-dir build -R shm_ring_ordered_channel -V` after building.
+Configure with `-DBUILD_FRAGMENT_EXAMPLES=ON`, build, then run
+`ctest --test-dir build -C Release -R shm_ring_ordered_channel -V`.
 The bounded lab uses real rings and deliberately skewed arrival order: a
 200-byte variant is split across 64-byte slots, a later complete message
 arrives first, and the consumer observes only the two semantic values in

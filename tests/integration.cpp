@@ -1,5 +1,7 @@
 #include "shm_ring_lab/session.hpp"
+#ifdef SHM_RING_TEST_FRAGMENTS
 #include "../examples/typed_messages/ordered_channel.hpp"
+#endif
 
 #include <algorithm>
 #include <array>
@@ -919,6 +921,7 @@ void test_rpc_example(const std::string& rpc) {
     expect(requests_removed && replies_removed, "RPC cleanup failed");
 }
 
+#ifdef SHM_RING_TEST_TYPED
 void test_typed_example(const std::string& demo) {
     const auto requests = unique_name();
     const auto replies = unique_name();
@@ -937,6 +940,9 @@ void test_typed_example(const std::string& demo) {
     expect(requests_removed && replies_removed, "typed example cleanup failed");
 }
 
+#endif
+
+#ifdef SHM_RING_TEST_FRAGMENTS
 struct Blob { typed_messages::Bytes bytes; };
 struct SampleCodec {
     using Message = std::variant<typed_messages::Ping, Blob>;
@@ -957,12 +963,12 @@ struct SampleCodec {
 
 void test_ordered_channel() {
     using namespace typed_messages;
-    const auto exercise = [](auto fn) {
+    const auto exercise = [](auto fn, std::uint32_t capacity = 2) {
         const auto first = unique_name();
         const auto second = unique_name();
         try {
-            auto lane0 = Session::create(first, {.capacity = 2, .max_payload_bytes = 64});
-            auto lane1 = Session::create(second, {.capacity = 2, .max_payload_bytes = 64});
+            auto lane0 = Session::create(first, {.capacity = capacity, .max_payload_bytes = 64});
+            auto lane1 = Session::create(second, {.capacity = capacity, .max_payload_bytes = 64});
             fn(lane0, lane1);
         } catch (...) {
             (void)Session::remove(first);
@@ -974,6 +980,37 @@ void test_ordered_channel() {
         expect(first_removed && second_removed, "striped session cleanup failed");
     };
     const Blob original{Bytes(200, std::byte{0xab})};
+    for (const std::size_t window : {1U, 8U}) {
+        exercise([window](Session& first, Session& second) {
+            OrderedSender<SampleCodec> sender({&first, &second}, {.sequence_window = window});
+            OrderedReceiver<SampleCodec> receiver({&first, &second}, {.sequence_window = window});
+            for (int i = 0; i < 9; ++i) {
+                expect(sender.submit(Ping{}) == Progress::progressed &&
+                       sender.pump() == Progress::progressed, "send small skewed messages");
+            }
+            const Blob large{Bytes(44, std::byte{0x34})};
+            expect(sender.submit(large) == Progress::progressed &&
+                   sender.pump() == Progress::progressed && sender.pump() == Progress::progressed,
+                   "send two-fragment tail");
+            expect(receiver.pump() == Progress::progressed && receiver.try_pop().has_value(), "first message");
+            expect(receiver.pump() == Progress::busy && !receiver.failed(), "tail should park outside the window");
+            int pings = 0;
+            bool saw_blob = false;
+            for (int i = 0; i < 30 && !saw_blob; ++i) {
+                expect(receiver.pump() != Progress::failed, "normal lane skew killed the channel");
+                if (auto value = receiver.try_pop()) {
+                    if (std::holds_alternative<Ping>(*value)) {
+                        ++pings;
+                    } else {
+                        expect(pings == 8 && std::get<Blob>(*value).bytes == large.bytes,
+                               "future tail delivered out of order");
+                        saw_blob = true;
+                    }
+                }
+            }
+            expect(saw_blob, "parked tail was not replayed");
+        }, 16);
+    }
     exercise([](Session& first, Session& second) {
         OrderedSender<RawBytesCodec> sender({&first, &second});
         OrderedReceiver<RawBytesCodec> receiver({&first, &second});
@@ -1051,7 +1088,9 @@ void test_ordered_channel() {
         expect(receiver.try_pop(now).has_value(), "second semantic message lost");
         expect(first.send(striped::fragment(3, 1, 0, ping), 10ms) == Status::ok, "inject far future");
         expect(receiver.pump(now) == Progress::idle, "empty lane before window check");
-        expect(receiver.pump(now) == Progress::failed, "out-of-window sequence accepted");
+        expect(receiver.pump(now) == Progress::busy && !receiver.failed(), "future frame should defer its lane");
+        expect(receiver.pump(now + 1000ms) == Progress::failed &&
+               receiver.failure() == ReceiveFailure::gap_timeout, "absent head did not expire");
     });
     exercise([](Session& first, Session& second) {
         OrderedReceiver<SampleCodec> receiver({&first, &second});
@@ -1146,10 +1185,12 @@ void test_ordered_duplex(const std::string& executable) {
     }
     expect(cleanup(), "ordered duplex cleanup failed");
 }
+#endif
 
 } // namespace
 
 int main(int argc, char** argv) {
+#ifdef SHM_RING_TEST_FRAGMENTS
     if ((argc == 2 && std::string(argv[1]) == "--ordered-duplex") ||
         (argc == 8 && std::string(argv[1]) == "--ordered-duplex-peer")) {
         try {
@@ -1178,6 +1219,8 @@ int main(int argc, char** argv) {
             return 1;
         }
     }
+#endif
+#ifdef SHM_RING_TEST_TYPED
     if (argc == 3 && std::string(argv[1]) == "--typed-demo") {
         try {
             test_typed_example(argv[2]);
@@ -1187,6 +1230,7 @@ int main(int argc, char** argv) {
             return 1;
         }
     }
+#endif
     if (argc == 3 && std::string(argv[1]) == "--rpc-demo") {
         try {
             test_rpc_example(argv[2]);

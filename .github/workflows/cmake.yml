@@ -28,3 +28,9 @@ jobs:
         run: cmake --build build --config Release --parallel 2
       - name: Run correctness suite
         run: ctest --test-dir build --build-config Release --output-on-failure
+      - name: Configure the optional adapter labs
+        run: cmake -S . -B build-adapters -DCMAKE_BUILD_TYPE=Release -DBUILD_TYPED_EXAMPLES=ON -DBUILD_FRAGMENT_EXAMPLES=ON
+      - name: Build the optional adapter labs
+        run: cmake --build build-adapters --config Release --parallel 2
+      - name: Test the optional adapter labs
+        run: ctest --test-dir build-adapters --build-config Release --output-on-failure -R "shm_ring_(typed|ordered)"

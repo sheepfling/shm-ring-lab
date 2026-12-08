@@ -1,5 +1,7 @@
 # Start here: one-way rings, duplex, and RPC
 
+[Try the one-message lab first](lab-path.md), then choose only the extensions you need.
+
 **One SPSC ring goes one way.** SPSC means *single producer, single consumer*:
 one writer and one reader **per ring**. Duplex means two rings pointing in
 opposite directions. RPC is a request/reply convention you build on those two
