@@ -57,6 +57,9 @@ add_test(NAME shm_ring_typed_protocol COMMAND shm_ring_typed_protocol_tests)
 add_test(NAME shm_ring_typed_example COMMAND shm_ring_tests --typed-demo $<TARGET_FILE:shm_ring_typed>)
 set_tests_properties(shm_ring_typed_example PROPERTIES TIMEOUT 20)
 
+add_test(NAME shm_ring_ordered_channel COMMAND shm_ring_tests --ordered-channel)
+set_tests_properties(shm_ring_ordered_channel PROPERTIES TIMEOUT 20)
+
 if(BUILD_BENCHMARKS)
     add_executable(shm_ring_bench_peer benchmarks/bench_peer.cpp)
     target_link_libraries(shm_ring_bench_peer PRIVATE shm_ring_lab)

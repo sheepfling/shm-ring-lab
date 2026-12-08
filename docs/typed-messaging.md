@@ -85,7 +85,7 @@ not a new stable public API.
 - **Sharding is routing.** If throughput warrants it, route a key consistently
   to one ring, with one writer/reader on that ring. No global FIFO across
   shards. Moving a key requires a drain or an explicit handoff boundary.
-- **Fragmentation is reassembly.** Not implemented here. Prefer a larger slot
+- **Fragmentation and reassembly.** This simple endpoint uses one slot; see the [separate ordered-channel adapter](ordered-channel.md) for large messages. Prefer a larger slot
   for modest oversized messages. A service that genuinely needs fragments
   should negotiate the limit and put message ID, fragment index/count and full
   message length on the wire. Keep assembly on the same shard; validate

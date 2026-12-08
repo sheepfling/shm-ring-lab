@@ -1,4 +1,5 @@
 #include "shm_ring_lab/session.hpp"
+#include "../examples/typed_messages/ordered_channel.hpp"
 
 #include <algorithm>
 #include <atomic>
@@ -935,9 +936,136 @@ void test_typed_example(const std::string& demo) {
     expect(requests_removed && replies_removed, "typed example cleanup failed");
 }
 
+struct Blob { typed_messages::Bytes bytes; };
+struct SampleCodec {
+    using Message = std::variant<typed_messages::Ping, Blob>;
+    static typed_messages::Bytes encode(const Message& message) {
+        typed_messages::Bytes wire{std::byte{1}};
+        if (const auto* blob = std::get_if<Blob>(&message)) {
+            wire[0] = std::byte{2};
+            wire.insert(wire.end(), blob->bytes.begin(), blob->bytes.end());
+        }
+        return wire;
+    }
+    static std::optional<Message> decode(std::span<const std::byte> wire) {
+        if (wire.size() == 1 && wire[0] == std::byte{1}) return typed_messages::Ping{};
+        if (!wire.empty() && wire[0] == std::byte{2}) return Blob{{wire.begin() + 1, wire.end()}};
+        return std::nullopt;
+    }
+};
+
+void test_ordered_channel() {
+    using namespace typed_messages;
+    const auto exercise = [](auto fn) {
+        const auto first = unique_name();
+        const auto second = unique_name();
+        try {
+            auto lane0 = Session::create(first, {.capacity = 2, .max_payload_bytes = 64});
+            auto lane1 = Session::create(second, {.capacity = 2, .max_payload_bytes = 64});
+            fn(lane0, lane1);
+        } catch (...) {
+            (void)Session::remove(first);
+            (void)Session::remove(second);
+            throw;
+        }
+        const bool first_removed = Session::remove(first);
+        const bool second_removed = Session::remove(second);
+        expect(first_removed && second_removed, "striped session cleanup failed");
+    };
+    const Blob original{Bytes(200, std::byte{0xab})};
+    exercise([&](Session& first, Session& second) {
+        OrderedSender<SampleCodec> sender({&first, &second});
+        OrderedReceiver<SampleCodec> receiver({&first, &second});
+        expect(sender.submit(original) == Progress::progressed, "submit fat data");
+        expect(sender.submit(Ping{}) == Progress::busy, "must keep only one active send");
+        for (int i = 0; i < 4; ++i) expect(sender.pump() == Progress::progressed, "fill both lanes");
+        expect(sender.pump() == Progress::busy, "bounded ring backpressure");
+        expect(receiver.pump() == Progress::progressed, "drain a lane");
+        expect(sender.pump() == Progress::progressed, "resume exactly where blocked");
+        for (int i = 0; i < 4; ++i) expect(receiver.pump() == Progress::progressed, "assemble fat data");
+        expect(receiver.dispatch_one([&](const SampleCodec::Message& value) {
+            expect(std::get<Blob>(value).bytes == original.bytes, "callback received changed bytes");
+        }), "missing callback");
+        expect(!receiver.try_pop(), "duplicate semantic delivery");
+    });
+    exercise([&](Session& first, Session& second) {
+        const auto now = Clock::time_point{};
+        OrderedReceiver<SampleCodec> receiver({&first, &second});
+        const auto send = [](Session& lane, const Bytes& frame) {
+            expect(lane.send(frame, 10ms) == Status::ok, "send injected frame");
+        };
+        const auto encoded = SampleCodec::encode(Blob{Bytes(61, std::byte{0x45})});
+        const auto ping = SampleCodec::encode(Ping{});
+        // Sequence 1 and the tail of sequence 0 arrive before the head of sequence 0.
+        send(first, striped::fragment(1, 1, 0, ping));
+        send(second, striped::fragment(0, 62, 1, std::span{encoded}.subspan(44)));
+        expect(receiver.pump(now) == Progress::progressed && !receiver.try_pop(now), "released sequence 1 early");
+        expect(receiver.pump(now) == Progress::progressed && !receiver.try_pop(now), "released partial frame");
+        send(first, striped::fragment(0, 62, 0, std::span{encoded}.first(44)));
+        expect(receiver.pump(now) == Progress::progressed, "resume ordered queue");
+        const auto blob = receiver.try_pop(now);
+        const auto message = receiver.try_pop(now);
+        expect(blob && std::get<Blob>(*blob).bytes == Bytes(61, std::byte{0x45}), "sequence 0 not first");
+        expect(message && std::holds_alternative<Ping>(*message), "sequence 1 not second");
+    });
+    exercise([](Session& first, Session& second) {
+        const auto now = Clock::time_point{};
+        OrderedReceiver<SampleCodec> receiver({&first, &second}, {.sequence_window = 1});
+        const auto ping = SampleCodec::encode(Ping{});
+        expect(first.send(striped::fragment(0, 1, 0, ping), 10ms) == Status::ok, "fill semantic queue");
+        expect(receiver.pump(now) == Progress::progressed, "first queued semantic message");
+        expect(first.send(striped::fragment(1, 1, 0, ping), 10ms) == Status::ok, "queue second message");
+        expect(receiver.pump(now) == Progress::busy, "front did not apply backpressure");
+        expect(receiver.try_pop(now).has_value(), "first semantic message lost");
+        expect(receiver.pump(now) == Progress::idle, "empty lane");
+        expect(receiver.pump(now) == Progress::progressed, "did not resume after semantic pop");
+        expect(receiver.try_pop(now).has_value(), "second semantic message lost");
+        expect(first.send(striped::fragment(3, 1, 0, ping), 10ms) == Status::ok, "inject far future");
+        expect(receiver.pump(now) == Progress::idle, "empty lane before window check");
+        expect(receiver.pump(now) == Progress::failed, "out-of-window sequence accepted");
+    });
+    exercise([](Session& first, Session& second) {
+        OrderedReceiver<SampleCodec> receiver({&first, &second});
+        constexpr std::size_t chunk = 44;
+        const Bytes head(chunk, std::byte{2});
+        Bytes conflict = head;
+        conflict.back() = std::byte{3};
+        expect(first.send(striped::fragment(0, 60, 0, head), 10ms) == Status::ok, "send head");
+        expect(first.send(striped::fragment(0, 60, 0, head), 10ms) == Status::ok, "send duplicate");
+        expect(receiver.pump() == Progress::progressed, "consume head");
+        expect(receiver.pump() == Progress::idle, "empty lane before duplicate check");
+        expect(receiver.pump() == Progress::idle, "identical duplicate not ignored");
+        expect(first.send(striped::fragment(0, 60, 0, conflict), 10ms) == Status::ok, "send conflict");
+        expect(receiver.pump() == Progress::idle, "empty lane before conflict");
+        expect(receiver.pump() == Progress::failed, "conflicting duplicate accepted");
+        expect(!receiver.try_pop(), "partial or conflicting message leaked");
+    });
+    exercise([](Session& first, Session& second) {
+        const auto now = Clock::time_point{};
+        OrderedReceiver<SampleCodec> receiver({&first, &second}, {.gap_timeout = 20ms});
+        const auto ping = SampleCodec::encode(Ping{});
+        expect(first.send(striped::fragment(1, 1, 0, ping), 10ms) == Status::ok, "send with missing prefix");
+        expect(receiver.pump(now) == Progress::progressed, "record observed gap");
+        expect(!receiver.try_pop(now + 19ms) && !receiver.failed(), "early gap timeout");
+        expect(receiver.pump(now + 20ms) == Progress::failed &&
+                   receiver.failure() == ReceiveFailure::gap_timeout,
+               "gap did not fail closed with a distinct reason");
+        expect(!receiver.try_pop(now + 20ms), "silently skipped missing sequence");
+    });
+}
+
 } // namespace
 
 int main(int argc, char** argv) {
+    if (argc == 2 && std::string(argv[1]) == "--ordered-channel") {
+        try {
+            test_ordered_channel();
+            return 0;
+        } catch (const std::exception& error) {
+            std::cerr << "Ordered channel: " << error.what() << '\n';
+            return 1;
+        }
+    }
     if (argc == 3 && std::string(argv[1]) == "--typed-demo") {
         try {
             test_typed_example(argv[2]);
