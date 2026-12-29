@@ -5,7 +5,7 @@ The first release should let separately installed C++ and Python programs
 exchange bounded binary messages on one machine. Each direction has one
 writer and one reader. The lab stays runnable as a set of examples and tests.
 
-**Current milestone — M3, native Python bindings.** Start with the
+**Current milestone — M4, IPC benchmarks.** See the [measurements](benchmarks/README.md), the
 [installation guide](README.md#use-the-c-library) or the
 [standalone consumer](tests/consumer). The package version is 0.1.1.
 Release tags and published binaries are separate steps.
@@ -85,9 +85,14 @@ Record the matching native build used by each pair.
 
 ## M4 · Measure against local sockets and pipes
 
-Use matched workloads, message sizes and queue limits. Start with ping-pong,
-one-way bursts, simultaneous duplex traffic, slow readers, saturated data with
-control traffic, and idle peers. Cover zero bytes through the configured cap.
+- [x] Compare the installed Python binding with sockets and pipes in two
+  processes. Match payloads, frame counts and application queue limits.
+- [x] Exercise ping-pong, one-way bursts, simultaneous duplex traffic, slow
+  readers, control echoes beside a full data lane and idle peers. Cover empty
+  messages through the 1 MiB cap.
+- [x] Retain [raw trials and measurements](benchmarks/README.md) for Linux,
+  Windows and Intel macOS. Keep the [workflow](.github/workflows/benchmarks.yml)
+  repeatable without a performance threshold.
 
 **Acceptance.** Verify delivered counts and contents before reporting rates.
 Retain warmup settings, raw results from at least five measured trials,
