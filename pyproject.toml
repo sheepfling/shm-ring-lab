@@ -1,0 +1,19 @@
+[build-system]
+requires = ["scikit-build-core>=0.11,<2", "nanobind>=2.9,<4"]
+build-backend = "scikit_build_core.build"
+
+[project]
+name = "shuttle-ipc"
+version = "0.1.1"
+description = "Bounded, single-producer single-consumer shared-memory IPC for local processes"
+readme = "bindings/python/README.md"
+requires-python = ">=3.12"
+license = "MIT"
+license-files = ["LICENSE"]
+
+[tool.scikit-build]
+cmake.source-dir = "bindings/python"
+cmake.version = ">=3.26"
+wheel.packages = ["bindings/python/shuttle_ipc"]
+wheel.py-api = "cp312"
+sdist.include = ["bindings/python/**", "include/**", "src/**", "CMakeLists.txt"]
