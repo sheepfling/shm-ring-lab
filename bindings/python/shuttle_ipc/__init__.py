@@ -69,7 +69,9 @@ class Session:
         if not self._lock.acquire(blocking=False):
             raise RuntimeError("session is busy")
         try:
-            self._handle = None
+            if self._handle is not None:
+                self._handle._release()
+                self._handle = None
         finally:
             self._lock.release()
 

@@ -54,6 +54,11 @@ NB_MODULE(_native, m) {
         }, Unlocked())
         .def_static("open", &Session::open, Unlocked())
         .def_static("remove", &Session::remove, Unlocked())
+        .def("_release", [](Session& s) {
+            // The Python wrapper excludes concurrent operations. Destroy the
+            // mapping now, even if a traceback still references this object.
+            Session retired(std::move(s));
+        })
         .def("options", &Session::options)
         .def("claim_writer", [](Session& s, std::int64_t ms) {
             return s.claim_writer(Milliseconds(ms));

@@ -133,6 +133,21 @@ class WheelTests(unittest.TestCase):
         with self.assertRaises(RuntimeError):
             left.incoming.poll(1, 1)
 
+    def test_close_with_retained_traceback(self):
+        name, ring = self.create()
+        try:
+            with ring:
+                ring.send(bytearray(b"invalid"))
+        except TypeError as error:
+            traceback = error.__traceback__
+        else:
+            self.fail("mutable input unexpectedly accepted")
+        # A traceback keeps the send frame's local native object reachable.
+        # On Windows the last handle must still be released at context exit.
+        self.assertTrue(Session.remove(name))
+        with Session.create(name):
+            self.assertIsNotNone(traceback)
+
     def test_wait_releases_gil(self):
         name, tx = self.create()
         results = []
