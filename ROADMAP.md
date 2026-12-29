@@ -5,7 +5,8 @@ The first release should let separately installed C++ and Python programs
 exchange bounded binary messages on one machine. Each direction has one
 writer and one reader. The lab stays runnable as a set of examples and tests.
 
-**Current milestone — M4, IPC benchmarks.** See the [measurements](benchmarks/README.md), the
+**Current milestone — [M5, first downstream integration](#m5--first-downstream-integration--ophiuchus).**
+See the [measurements](benchmarks/README.md), the
 [installation guide](README.md#use-the-c-library) or the
 [standalone consumer](tests/consumer). The package version is 0.1.1.
 Release tags and published binaries are separate steps.
@@ -107,6 +108,32 @@ backpressure counts with platform and build details. Use the results to decide
 whether to change the current copying, synchronization or polling strategy.
 
 ## M5 · First downstream integration — Ophiuchus
+
+**First local trial passed.** Ophiuchus branch `codex/shuttle-m5` at
+`ba3faa0` contains the optional adapter and `docs/Shuttle-Campus-Trial.md`.
+Shuttle provides the installed wheel, including type declarations for the
+native extension. Native notifications with a 50 µs spin remain the default.
+
+From that Ophiuchus checkout with the wheel installed, run
+
+```sh
+python -B tools/distributed_organs/run_shuttle_lab.py
+python -B -m unittest discover -s tools/distributed_organs -p "test_campus_shuttle.py" -v
+```
+
+Windows 11 x64 and Linux x86-64 under WSL matched all eleven outcome
+fields from the unmodified POSIX socket exchange at Ophiuchus `c39ce66`.
+Only the transport label differed. Both runs used the native implementation
+at Shuttle `6c7a062`. Windows used the new typed wheel on CPython 3.12.
+Linux used the M4 CI wheel on CPython 3.14. Tests covered foreign session
+tokens, trailing bytes, control progress with a full data ring, bounded
+send timeout and unresolved work after abrupt peer exit.
+
+Next, run this downstream suite against the same candidate wheel builds
+used for release qualification. This first pass covers the trusted Campus
+fixture only. It does not qualify general distributed scheduling.
+
+### Trial requirements
 
 Exercise the existing two-process Campus experiment through an optional
 Chorda adapter maintained downstream. Shuttle builds, tests and installs
