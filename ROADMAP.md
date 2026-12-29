@@ -9,7 +9,8 @@ writer and one reader. The lab stays runnable as a set of examples and tests.
 See the [measurements](benchmarks/README.md), the
 [installation guide](README.md#use-the-c-library) or the
 [standalone consumer](tests/consumer). The package version is 0.1.1.
-Release tags and published binaries are separate steps.
+The first public release target is **v0.2.0.a0** (Python version
+`0.2.0a0`). Native notifications with a 50 µs spin remain the default.
 
 ## M1 · Package the C++ library
 
@@ -160,6 +161,28 @@ cases in the downstream Chorda IPC plan. This experiment covers one workload.
 
 ## M6 · Harden and release
 
+### M6.1 · Release tooling
+
+- [ ] Use a single version source for Python and the numeric CMake version.
+- [ ] Package maintainer commands under `python -m tools.release`. Share
+  utilities for environment checks, builds, tests, validation and checksums.
+- [ ] Exercise a clean release rehearsal in CI without tagging or publishing.
+
+### M6.2 · Python distribution
+
+- [ ] Build a source distribution and platform wheels, verify metadata,
+  typing, license and checksums, and test installs outside the checkout.
+- [ ] Configure trusted publishing, rehearse installation from TestPyPI,
+  then publish the verified alpha to PyPI after approval.
+
+### M6.3 · C++ distribution
+
+- [ ] Package relocatable headers, libraries, license and CMake configuration
+  for each supported toolchain. Test consumers against extracted archives.
+
+### M6.4 · Reliability
+
+
 Run seeded long-duration load, startup races, malformed frames, allocation
 limits, repeated restart and peer termination during publication and drain.
 Test the Windows abandoned mutex and POSIX lost semaphore cases separately.
@@ -170,3 +193,15 @@ known. Keep every failure test under an external deadline.
 known limitations, reproducible commands, retained failure evidence, package
 checksums and release notes. Re-run clean install and consumer tests against
 the exact candidate artifacts before tagging a release.
+
+### M6.5 · Developer experience
+
+- [ ] Publish quickstarts, compatibility and upgrade guidance, troubleshooting
+  and an installed diagnostic command that exercises two processes.
+
+### M6.6 · Downstream qualification
+
+- [ ] Repeat Campus against the exact release wheels on Windows, Linux and
+  Intel macOS, with hashes and retained results. Track Apple Silicon separately.
+- [ ] Verify mixed-build rejection and document the shared-memory compatibility
+  policy before recommending independent peer upgrades.
