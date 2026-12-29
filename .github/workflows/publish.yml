@@ -1,0 +1,106 @@
+name: Publish Shuttle IPC
+
+on:
+  pull_request:
+    paths:
+      - .github/workflows/publish.yml
+      - .github/workflows/check-distribution.yml
+      - tools/registry.py
+      - tests/release/test_registry.py
+  workflow_dispatch:
+    inputs:
+      destination:
+        description: Rehearse, upload to TestPyPI, or promote verified TestPyPI files
+        type: choice
+        required: true
+        default: rehearse
+        options: [rehearse, testpypi, pypi]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: publish-${{ github.event.pull_request.number || 'manual' }}
+  cancel-in-progress: false
+
+jobs:
+  stage:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      actions: read
+      contents: read
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1
+        with:
+          python-version: "3.12"
+      - run: python -m pip install -r tools/requirements.txt
+      - run: python -m unittest discover -s tests/release -v
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          github-token: ${{ github.token }}
+          run-id: 52608119939
+          name: shuttle-release-candidate
+          path: candidate
+      - run: python -m tools.registry stage candidate upload
+      - run: python -m tools.release verify --output upload
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
+        with:
+          name: reviewed-distributions
+          path: upload/
+          if-no-files-found: error
+
+  testpypi:
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.destination == 'testpypi'
+    needs: stage
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    environment: testpypi
+    permissions:
+      id-token: write
+    steps:
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: reviewed-distributions
+          path: dist
+      - uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086
+        with:
+          repository-url: https://test.pypi.org/legacy/
+
+  check:
+    needs: [stage, testpypi]
+    if: >-
+      !cancelled() && needs.stage.result == 'success' &&
+      (needs.testpypi.result == 'success' ||
+      (needs.testpypi.result == 'skipped' && inputs.destination != 'testpypi'))
+    uses: ./.github/workflows/check-distribution.yml
+    with:
+      index: ${{ (inputs.destination == 'testpypi' || inputs.destination == 'pypi') && 'testpypi' || 'local' }}
+
+  pypi:
+    if: >-
+      !cancelled() && github.event_name == 'workflow_dispatch' &&
+      github.ref == 'refs/heads/main' && inputs.destination == 'pypi' &&
+      needs.check.result == 'success'
+    needs: check
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    environment: pypi
+    permissions:
+      id-token: write
+    steps:
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: reviewed-distributions
+          path: dist
+      - uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086
+
+  check-public:
+    needs: pypi
+    if: "!cancelled() && needs.pypi.result == 'success'"
+    uses: ./.github/workflows/check-distribution.yml
+    with:
+      index: pypi
