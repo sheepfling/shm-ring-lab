@@ -5,9 +5,9 @@ The first release should let separately installed C++ and Python programs
 exchange bounded binary messages on one machine. Each direction has one
 writer and one reader. The lab stays runnable as a set of examples and tests.
 
-**Current milestone — M2, flow control and lifecycle.** Start with the
+**Next milestone — M3, native Python bindings.** Start with the
 [installation guide](README.md#use-the-c-library) or the
-[standalone consumer](tests/consumer). The package version is 0.1.0.
+[standalone consumer](tests/consumer). The package version is 0.1.1.
 Release tags and published binaries are separate steps.
 
 ## M1 · Package the C++ library
@@ -54,10 +54,12 @@ consumer and all four optional adapter tests.
   with a per-frame receive budget. Preserve the deadline API and V1 layout.
 - [x] Test lock contention, full-ring retry, control progress on an independent
   ring, zero-byte frames and draining after a short read.
-- [ ] Add bounded batch polling by frame and byte count.
-- [ ] Expose queue depth, bytes, high-water marks and backpressure.
-- [ ] Add a duplex helper over two independent sessions. Document who creates,
-  holds, closes and removes each session.
+- [x] Add [bounded batch polling](docs/protocol-v1.md#batch-polling-and-queue-statistics)
+  by frame and byte count.
+- [x] Expose live queue depth and payload bytes, with peak occupancy and
+  full-ring backpressure counters on the writing handle.
+- [x] Add a duplex helper over two independent sessions and document the
+  [ownership and shutdown sequence](docs/protocol-v1.md#duplex-lifecycle).
 
 **Acceptance.** Fill a ring, reject the next write without consuming a
 sequence number in the caller, drain and retry in order. A small read budget

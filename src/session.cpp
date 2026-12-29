@@ -94,6 +94,7 @@ detail::platform::LockResult lock_until(detail::platform::Mapping& mapping,
 
 struct Guard {
     detail::platform::Mapping* mapping = nullptr;
+    Guard() noexcept = default;
     explicit Guard(detail::platform::Mapping& value) noexcept : mapping(&value) {}
     Guard(const Guard&) = delete;
     Guard& operator=(const Guard&) = delete;
@@ -185,6 +186,41 @@ struct Session::Impl {
     detail::platform::Mapping mapping;
     detail::SharedHeader* header = nullptr;
     Options configured_options{};
+
+    // For each occupied slot, remember the running payload total before
+    // publishing it. Subtracting the prefix at the current head accounts
+    // for any number of remote reads without scanning on the send path.
+    std::vector<std::uint64_t> bytes_before;
+    std::uint64_t published_bytes = 0;
+    std::uint32_t peak_frames = 0;
+    std::size_t peak_bytes = 0;
+    std::uint64_t full_events = 0;
+
+    Status try_lock(Guard& guard) {
+        const auto result = detail::platform::lock_for(mapping, std::chrono::milliseconds::zero());
+        if (result == detail::platform::LockResult::timeout) return Status::would_block;
+        if (result == detail::platform::LockResult::failed) return Status::peer_failed;
+        guard.mapping = &mapping;
+        if (result == detail::platform::LockResult::abandoned) {
+            header->failed = 1;
+            return Status::peer_failed;
+        }
+        return validate_locked_state(mapping, *header, configured_options);
+    }
+
+    // Caller holds the lock and has validated the header and queue bounds.
+    Status frame_at(std::uint32_t index, std::span<const std::uint8_t>& payload) {
+        const auto offset = detail::slot_offset(index, header->max_payload_bytes);
+        const auto* slot = static_cast<const std::uint8_t*>(mapping.address) + offset;
+        std::uint32_t size = 0;
+        std::memcpy(&size, slot, sizeof(size));
+        if (size > header->max_payload_bytes) {
+            header->failed = 1;
+            return Status::invalid_frame;
+        }
+        payload = {slot + sizeof(size), size};
+        return Status::ok;
+    }
 
     explicit Impl(detail::platform::Mapping value, Options options)
         : mapping(value), configured_options(options) {
@@ -345,6 +381,7 @@ Status Session::send(std::span<const std::byte> bytes, std::chrono::milliseconds
     if (bytes.size() > impl_->configured_options.max_payload_bytes) return Status::too_large;
 
     const auto deadline = deadline_from(timeout);
+    bool saw_full = false;
     for (;;) {
         const auto lock_result = lock_until(impl_->mapping, deadline, timeout <= std::chrono::milliseconds::zero());
         if (lock_result == detail::platform::LockResult::timeout) return Status::timeout;
@@ -363,6 +400,8 @@ Status Session::send(std::span<const std::byte> bytes, std::chrono::milliseconds
         if (header.writer_closed != 0) return Status::closed;
 
         if (header.count < header.capacity) {
+            if (impl_->bytes_before.empty()) impl_->bytes_before.resize(header.capacity);
+            impl_->bytes_before[header.write_index] = impl_->published_bytes;
             // Publish in one critical section: write the frame before
             // advancing the index and making the slot visible via count.
             const auto offset = detail::slot_offset(header.write_index, header.max_payload_bytes);
@@ -374,7 +413,15 @@ Status Session::send(std::span<const std::byte> bytes, std::chrono::milliseconds
             }
             header.write_index = (header.write_index + 1U) % header.capacity;
             ++header.count;
+            impl_->published_bytes += payload_size;
+            const auto queued = impl_->published_bytes - impl_->bytes_before[header.read_index];
+            impl_->peak_bytes = std::max(impl_->peak_bytes, static_cast<std::size_t>(queued));
+            impl_->peak_frames = std::max(impl_->peak_frames, header.count);
             return Status::ok;
+        }
+        if (!saw_full) {
+            ++impl_->full_events;
+            saw_full = true;
         }
         guard.mapping = nullptr;
         detail::platform::unlock(impl_->mapping);
@@ -425,23 +472,15 @@ ReceiveResult Session::receive_impl(std::chrono::milliseconds timeout, std::size
         if (header.reader_pid != current_pid) return {Status::role_in_use, {}};
 
         if (header.count != 0) {
-            const auto offset = detail::slot_offset(header.read_index, header.max_payload_bytes);
-            auto* slot = static_cast<std::uint8_t*>(impl_->mapping.address) + offset;
-            std::uint32_t payload_size = 0;
-            std::memcpy(&payload_size, slot, sizeof(payload_size));
-            if (payload_size > header.max_payload_bytes) {
-                header.failed = 1;
-                return {Status::invalid_frame, {}};
-            }
+            std::span<const std::uint8_t> payload;
+            const auto status = impl_->frame_at(header.read_index, payload);
+            if (status != Status::ok) return {status, {}};
             // Validate the shared length first. A caller budget cannot hide
             // a malformed frame or release the head slot for reuse.
-            if (payload_size > max_bytes) return {Status::budget_too_small, {}};
+            if (payload.size() > max_bytes) return {Status::budget_too_small, {}};
             // Copy before freeing the slot: after release, the producer
             // can reuse this storage immediately.
-            Message message(payload_size);
-            if (payload_size != 0) {
-                std::memcpy(message.data(), slot + sizeof(payload_size), payload_size);
-            }
+            Message message(payload.begin(), payload.end());
             header.read_index = (header.read_index + 1U) % header.capacity;
             --header.count;
             return {Status::ok, std::move(message)};
@@ -455,6 +494,62 @@ ReceiveResult Session::receive_impl(std::chrono::milliseconds timeout, std::size
         if (Clock::now() >= deadline) return {Status::timeout, {}};
         std::this_thread::sleep_for(std::min(kPollInterval, remaining_until(deadline)));
     }
+}
+
+PollResult Session::poll(std::size_t max_frames, std::size_t max_bytes) {
+    if (!impl_ || max_frames == 0) return {Status::invalid_argument, {}};
+    Guard guard;
+    const auto state = impl_->try_lock(guard);
+    if (state != Status::ok) return {state, {}};
+    auto& header = *impl_->header;
+    const auto pid = detail::platform::process_id();
+    if (header.reader_pid == 0) header.reader_pid = pid;
+    if (header.reader_pid != pid) return {Status::role_in_use, {}};
+    if (header.count == 0) return {header.writer_closed ? Status::closed : Status::empty, {}};
+
+    PollResult batch{Status::ok, {}};
+    const auto limit = std::min<std::size_t>(max_frames, header.count);
+    batch.messages.reserve(limit);
+    auto index = header.read_index;
+    for (std::size_t i = 0; i < limit; ++i) {
+        std::span<const std::uint8_t> payload;
+        const auto status = impl_->frame_at(index, payload);
+        if (status != Status::ok) return {status, {}};
+        if (payload.size() > max_bytes - batch.payload_bytes) {
+            if (i == 0) return {Status::budget_too_small, {}};
+            break;
+        }
+        batch.messages.emplace_back(payload.begin(), payload.end());
+        batch.payload_bytes += payload.size();
+        index = (index + 1U) % header.capacity;
+    }
+    // Advance once, after every copy succeeds. Allocation failure consumes nothing.
+    header.read_index = index;
+    header.count -= static_cast<std::uint32_t>(batch.messages.size());
+    return batch;
+}
+
+QueueStats Session::try_stats() const {
+    if (!impl_) return {Status::invalid_argument};
+    Guard guard;
+    const auto state = impl_->try_lock(guard);
+    if (state != Status::ok) return {state};
+    const auto& header = *impl_->header;
+    QueueStats stats{Status::ok};
+    stats.queued_frames = header.count;
+    auto index = header.read_index;
+    for (std::uint32_t i = 0; i < header.count; ++i) {
+        std::span<const std::uint8_t> payload;
+        const auto status = impl_->frame_at(index, payload);
+        if (status != Status::ok) return {status};
+        stats.queued_bytes += payload.size();
+        index = (index + 1U) % header.capacity;
+    }
+    stats.writer_peak_frames = impl_->peak_frames;
+    stats.writer_peak_bytes = impl_->peak_bytes;
+    stats.writer_full_events = impl_->full_events;
+    stats.writer_closed = header.writer_closed != 0;
+    return stats;
 }
 
 Status Session::close_writer(std::chrono::milliseconds timeout) {
@@ -480,6 +575,17 @@ Status Session::close_writer(std::chrono::milliseconds timeout) {
 
 Options Session::options() const noexcept {
     return impl_ ? impl_->configured_options : Options{};
+}
+
+Duplex::Duplex(Session outgoing, Session incoming) noexcept
+    : outgoing_(std::move(outgoing)), incoming_(std::move(incoming)) {}
+
+Duplex Duplex::open(const std::string& outgoing_name, const std::string& incoming_name) {
+    if (canonicalize_name(outgoing_name) == canonicalize_name(incoming_name)) {
+        throw std::invalid_argument("duplex requires two distinct session names");
+    }
+    auto outgoing = Session::open(outgoing_name);
+    return Duplex(std::move(outgoing), Session::open(incoming_name));
 }
 
 const char* to_string(Status status) noexcept {

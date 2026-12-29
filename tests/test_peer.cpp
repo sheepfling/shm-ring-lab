@@ -87,8 +87,9 @@ int consume(const std::string& name, std::uint32_t count, const std::string& pre
 int duplex(const std::string& outgoing_name, const std::string& incoming_name,
            const std::string& own_prefix, const std::string& peer_prefix,
            std::uint32_t count) {
-    auto outgoing = Session::open(outgoing_name);
-    auto incoming = Session::open(incoming_name);
+    auto endpoint = shm_ring_lab::Duplex::open(outgoing_name, incoming_name);
+    auto& outgoing = endpoint.outgoing();
+    auto& incoming = endpoint.incoming();
     check(outgoing.claim_writer(), "claim outgoing writer");
     check(incoming.claim_reader(), "claim incoming reader");
     std::string reader_error;
@@ -100,6 +101,9 @@ int duplex(const std::string& outgoing_name, const std::string& incoming_name,
                 if (message_text(result.message) != peer_prefix + std::to_string(i)) {
                     throw std::runtime_error("duplex ordering/content mismatch");
                 }
+            }
+            if (incoming.receive(2s).status != Status::closed) {
+                throw std::runtime_error("duplex peer failed to drain and close");
             }
         } catch (const std::exception& error) {
             reader_error = error.what();
@@ -192,13 +196,14 @@ int corrupt_frame(const std::string& name) {
         throw std::runtime_error("test mapping does not contain its declared ring layout");
     }
     header = static_cast<shm_ring_lab::detail::SharedHeader*>(mapping.address);
-    header->read_index = 0;
-    header->write_index = 1;
-    header->count = 1;
+    // Append a bad slot, retaining any valid prefix prepared by the test.
+    if (header->count >= header->capacity) throw std::runtime_error("test ring is full");
     const auto length = header->max_payload_bytes + 1U;
     auto* slot = static_cast<std::uint8_t*>(mapping.address) +
-        shm_ring_lab::detail::slot_offset(0, header->max_payload_bytes);
+        shm_ring_lab::detail::slot_offset(header->write_index, header->max_payload_bytes);
     std::memcpy(slot, &length, sizeof(length));
+    header->write_index = (header->write_index + 1U) % header->capacity;
+    ++header->count;
     shm_ring_lab::detail::platform::unlock(mapping);
     shm_ring_lab::detail::platform::close(mapping);
     return 0;

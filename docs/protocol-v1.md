@@ -45,6 +45,63 @@ unsuccessful zero-duration waits. Neither contention nor an empty ring proves
 peer failure. A polling loop must bound its own work, including the number of
 zero-byte frames it processes.
 
+## Batch polling and queue statistics
+
+`poll(max_frames, max_bytes)` tries the lock once and copies the longest
+FIFO prefix within both limits. For example, given lengths 3, 0, 4,
+`poll(3, 3)` returns the first two messages with `payload_bytes == 3`.
+The next `poll(3, 3)` returns `budget_too_small` and leaves the four-byte
+message in place. A zero frame limit returns `invalid_argument`. Empty
+messages count toward the frame limit even when the byte budget is zero.
+
+A nonempty batch returns `ok`. Check for `closed` on a subsequent call
+after draining. With no frames available, an open ring returns `empty`.
+Lock contention returns `would_block`. The reader holds the lock until
+all copies finish, so choose a modest batch size for latency-sensitive peers.
+Allocation failure throws before the read index advances. A malformed length
+encountered during the scan fails the session and returns no partial batch.
+
+`try_stats()` tries the same lock once without claiming either role. Use
+the fields only when `status == Status::ok`. Contention returns `would_block`.
+Every successful snapshot scans the occupied slot lengths under the lock,
+validating them without copying payloads. Take snapshots outside tight loops.
+
+| Fields | Scope |
+| --- | --- |
+| `queued_frames`, `queued_bytes`, `writer_closed` | Current shared state. Bytes exclude the ring headers and unused slot space. A closed writer may still have queued frames. |
+| `writer_peak_frames`, `writer_peak_bytes` | Maximum occupancy at publication on this writer handle. Read these on the sole handle used for all sends. |
+| `writer_full_events` | Calls on this handle that encountered a full ring, counted once per call even if a deadline send eventually succeeded. Lock contention alone does not count. |
+
+Writer history follows the handle when moved. It starts at zero on a fresh
+handle and disappears at destruction. Keep one writing handle from the first
+send through the final snapshot. Alternating handles within one PID gives
+incomplete history. The first send allocates one local 64-bit byte counter
+per slot (at most 32 KiB). Each subsequent publication updates the peaks
+in constant time using the counter at the current queue head. The shared V1
+layout stays unchanged.
+
+## Duplex lifecycle
+
+1. A supervisor picks two fresh names and calls `Session::create` once for
+   each direction. Keep both handles alive until the peers have opened them.
+   Signal readiness only after both creations succeed. If setup fails, stop
+   startup and clean up only names you own after confirming detachment.
+2. Peer A calls `Duplex::open(a_to_b, b_to_a)`. Peer B reverses the arguments.
+   The names must differ after case normalization. Opening attaches both
+   handles. Claim the writer on `outgoing()` and reader on `incoming()`
+   explicitly for a readiness handshake, or let the first operations claim them.
+3. Each peer services both directions. Avoid blocking both peers on a full
+   outgoing queue. Use bounded polls or a dedicated reader, as in the
+   [process test](../tests/test_peer.cpp).
+4. Call `outgoing().close_writer()` and check the result. Continue receiving
+   on `incoming()` through `closed`. The [RPC example](../examples/shm_ring_rpc.cpp)
+   closes its request writer before waiting for the reply. Use an overall
+   deadline and treat missing replies as unresolved if a peer fails.
+5. Destroy the endpoints to release local handles. Destruction never signals
+   EOF or removes a name. After all peers exit and cannot reopen, release
+   the supervisor handles and call `Session::remove` for each name. Retire
+   both names after an ambiguous failure.
+
 ## Synchronization and peer death
 
 - POSIX: `shm_open`/`mmap` plus a POSIX named semaphore used as a binary lock. `sem_post` and successful `sem_trywait` operations provide the interprocess serialization/visibility boundary. Standard C++ mutexes and atomics are not assumed to be process-shared.

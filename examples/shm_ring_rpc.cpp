@@ -47,8 +47,9 @@ void serve_one(const std::string& requests, const std::string& replies) {
 
 void call_one(const std::string& requests, const std::string& replies,
               std::string_view left, std::string_view right) {
-    auto tx = Session::open(requests);
-    auto rx = Session::open(replies);
+    auto channel = shm_ring_lab::Duplex::open(requests, replies);
+    auto& tx = channel.outgoing();
+    auto& rx = channel.incoming();
     const std::string request = "add " + std::string(left) + " " + std::string(right);
     require(tx.send(std::as_bytes(std::span{request}), 5s), Status::ok, "send request");
     // Request EOF affects only that ring. The reply can still arrive later.

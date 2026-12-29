@@ -30,7 +30,7 @@ cmake --install build-library --config Release --prefix build-prefix
 In a separate CMake project, link the public target after defining your executable.
 
 ```cmake
-find_package(Shuttle 0.1 CONFIG REQUIRED)
+find_package(Shuttle 0.1.1 CONFIG REQUIRED)
 target_link_libraries(my_app PRIVATE Shuttle::shuttle)
 ```
 
@@ -38,6 +38,9 @@ Include `<shm_ring_lab/session.hpp>` and use `shm_ring_lab::Session`.
 Use `send` and `receive` with a timeout, or use
 [`try_send` and `try_receive`](docs/protocol-v1.md#single-attempt-operations)
 for a single attempt with an optional receive byte limit.
+For bursts, [`poll` and `try_stats`](docs/protocol-v1.md#batch-polling-and-queue-statistics)
+bound work and report occupancy. [`Duplex::open`](docs/protocol-v1.md#duplex-lifecycle)
+pairs two existing rings for request and reply.
 The target supplies the C++20 requirement, include path and platform libraries.
 Point `CMAKE_PREFIX_PATH` at the absolute installation prefix. For example,
 run the [standalone consumer](tests/consumer/main.cpp) from this repository root.
