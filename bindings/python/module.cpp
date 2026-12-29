@@ -37,9 +37,23 @@ NB_MODULE(_native, m) {
         .value("BUDGET_TOO_SMALL", Status::budget_too_small);
 
     nb::class_<WaitOptions>(m, "WaitOptions")
-        .def(nb::init<std::uint32_t, std::uint32_t>(),
-             nb::arg("spin_us") = WaitOptions{}.spin_us,
-             nb::arg("poll_interval_us") = WaitOptions{}.poll_interval_us)
+        .def("__init__", [](WaitOptions* self, std::uint32_t spin, std::uint32_t interval,
+                            const std::string& notification) {
+            Notification backend;
+            if (notification == "auto") backend = Notification::automatic;
+            else if (notification == "native") backend = Notification::native;
+            else if (notification == "pipe") backend = Notification::pipe;
+            else if (notification == "poll") backend = Notification::poll;
+            else throw nb::value_error("notification must be auto, native, pipe or poll");
+            new (self) WaitOptions(WaitOptions{spin, interval, backend}.resolved());
+        }, nb::arg("spin_us") = WaitOptions{}.spin_us,
+           nb::arg("poll_interval_us") = WaitOptions{}.poll_interval_us,
+           nb::arg("notification") = "auto")
+        .def_prop_ro("notification", [](const WaitOptions& options) {
+            if (options.notification == Notification::pipe) return "pipe";
+            if (options.notification == Notification::poll) return "poll";
+            return "native";
+        })
         .def_ro("spin_us", &WaitOptions::spin_us)
         .def_ro("poll_interval_us", &WaitOptions::poll_interval_us);
     nb::class_<Options>(m, "Options")
@@ -52,7 +66,8 @@ NB_MODULE(_native, m) {
         .def_ro("writer_peak_frames", &QueueStats::writer_peak_frames)
         .def_ro("writer_peak_bytes", &QueueStats::writer_peak_bytes)
         .def_ro("writer_full_events", &QueueStats::writer_full_events)
-        .def_ro("writer_closed", &QueueStats::writer_closed);
+        .def_ro("writer_closed", &QueueStats::writer_closed)
+        .def_ro("wait_calls", &QueueStats::wait_calls);
 
     nb::class_<Session>(m, "Session")
         .def_static("create", [](const std::string& name, std::uint32_t slots, std::uint32_t size,

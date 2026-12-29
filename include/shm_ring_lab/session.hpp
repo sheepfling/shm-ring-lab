@@ -12,11 +12,17 @@ namespace shm_ring_lab {
 
 using Message = std::vector<std::uint8_t>;
 
-// Local to this handle. Zero spin parks immediately. A positive poll
-// interval selects periodic retries instead of OS notifications after spin.
+enum class Notification { automatic, native, pipe, poll };
+
+// Local to this handle. Zero spin parks immediately. Automatic preserves
+// the original convention that a positive poll interval selects polling.
 struct WaitOptions {
     std::uint32_t spin_us = 50;
     std::uint32_t poll_interval_us = 0;
+    Notification notification = Notification::automatic;
+
+    // Resolve defaults and reject contradictory settings before attaching.
+    WaitOptions resolved() const;
 };
 
 struct Options {
@@ -65,6 +71,9 @@ struct QueueStats {
     std::size_t writer_peak_bytes = 0;
     std::uint64_t writer_full_events = 0;
     bool writer_closed = false;
+    // Per handle, across both roles. Counts post-spin queue wait attempts,
+    // including timed retries and waits that return immediately.
+    std::uint64_t wait_calls = 0;
 };
 
 // One Session describes one SPSC direction. Shared bytes are copied into and

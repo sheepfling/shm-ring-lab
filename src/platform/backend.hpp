@@ -3,12 +3,17 @@
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
+#include <memory>
 #include <stdexcept>
 #include <string>
 
 namespace shm_ring_lab::detail::platform {
 
+struct PipeSignals;
+
 struct Mapping {
+    std::string name;
+    std::shared_ptr<PipeSignals> pipes;
     void* address = nullptr;
     std::size_t mapped_size = 0;
     std::intptr_t object_handle = -1;
@@ -19,7 +24,16 @@ struct Mapping {
 #endif
 };
 
-enum class Waiter : std::uint32_t { none, reader, writer };
+enum class Waiter : std::uint32_t { none, reader, writer, pipe_reader, pipe_writer };
+
+// Prepare before publishing the registration. Only the waiting handle
+// selects a backend. The signalling peer follows the registered role.
+bool prepare_pipe(Mapping&, Waiter) noexcept;
+bool wait_pipe(Mapping&, Waiter, std::chrono::steady_clock::time_point deadline) noexcept;
+void notify_pipe(Mapping&, Waiter) noexcept;
+#ifndef _WIN32
+bool remove_pipes(const std::string& name) noexcept;
+#endif
 
 // Wait only if the registration made under the ring lock is still current.
 // A wake, interrupt or timeout always requires the caller to recheck.

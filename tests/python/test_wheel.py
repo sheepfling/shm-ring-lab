@@ -31,7 +31,9 @@ def frame(index):
 
 
 def python_peer(mode, name, ready):
-    with Session.open(name, wait=WaitOptions(spin_us=0)) as ring:
+    # The independent C++ peer uses native notifications. Cover both
+    # mixed directions as well as two Python pipe peers across processes.
+    with Session.open(name, wait=WaitOptions(spin_us=0, notification="pipe")) as ring:
         if mode == "write":
             assert ring.claim_writer() == Status.OK
             assert ring.try_send(frame(0)) == Status.OK
@@ -129,8 +131,18 @@ class WheelTests(unittest.TestCase):
             self.assertEqual(pair.incoming.wait_options.poll_interval_us, 0)
             self.assertEqual(pair.incoming.receive(5).status, Status.TIMEOUT)
             self.assertEqual(pair.incoming.try_receive().status, Status.EMPTY)
+        self.assertEqual(parked.notification, "native")
+        self.assertEqual(polling.notification, "poll")
+        self.assertEqual(WaitOptions(notification="poll").poll_interval_us, 1000)
+        with self.assertRaises(ValueError):
+            WaitOptions(notification="unknown")
+        with self.assertRaises(ValueError):
+            WaitOptions(notification="pipe", poll_interval_us=1)
         with self.assertRaises(TypeError):
             WaitOptions(spin_us=-1)
+        with Duplex.open(a, b, incoming_wait=WaitOptions(notification="pipe")) as pair:
+            self.assertEqual(pair.incoming.wait_options.notification, "pipe")
+            self.assertEqual(pair.outgoing.wait_options.notification, "native")
 
     def test_duplex(self):
         a, _ = self.create()
