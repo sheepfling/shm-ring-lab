@@ -29,6 +29,9 @@ enum class Status {
     invalid_frame,
     role_in_use,
     peer_failed,
+    would_block,
+    empty,
+    budget_too_small,
 };
 
 const char* to_string(Status status) noexcept;
@@ -69,6 +72,16 @@ public:
     Status send(std::span<const std::byte> bytes, std::chrono::milliseconds timeout);
     Status send(const Message& message, std::chrono::milliseconds timeout);
     ReceiveResult receive(std::chrono::milliseconds timeout);
+
+    // One attempt. Lock contention returns would_block in either direction.
+    // A full ring also returns would_block. Only ok publishes a frame.
+    [[nodiscard]] Status try_send(std::span<const std::byte> bytes);
+    [[nodiscard]] Status try_send(const Message& message);
+    // empty means the open ring was inspected and had no frame. A frame
+    // above max_bytes stays queued and returns budget_too_small. Zero bytes
+    // of budget still admits a zero-length frame.
+    [[nodiscard]] ReceiveResult try_receive(std::size_t max_bytes = SIZE_MAX);
+
     // Stops new writes. The reader drains queued messages before receiving
     // Status::closed.
     Status close_writer(std::chrono::milliseconds timeout = std::chrono::seconds(1));
@@ -76,6 +89,7 @@ public:
     Options options() const noexcept;
 
 private:
+    ReceiveResult receive_impl(std::chrono::milliseconds timeout, std::size_t max_bytes);
     struct Impl;
     explicit Session(std::unique_ptr<Impl> impl) noexcept;
     std::unique_ptr<Impl> impl_;

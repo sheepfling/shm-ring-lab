@@ -49,7 +49,7 @@ void wait_for_release(const std::string& path) {
     const auto deadline = std::chrono::steady_clock::now() + 5s;
     while (!std::filesystem::exists(path)) {
         if (std::chrono::steady_clock::now() >= deadline) {
-            throw std::runtime_error("short-layout release handshake exceeded 5 seconds");
+            throw std::runtime_error("release handshake exceeded 5 seconds");
         }
         std::this_thread::sleep_for(5ms);
     }
@@ -165,15 +165,19 @@ int wait_on_empty_then_receive(const std::string& name, const std::string& ready
     return 0;
 }
 
-int crash_while_holding_lock(const std::string& name, const std::string& ready_path) {
+int hold_lock(const std::string& name, const std::string& ready_path, const char* release_path) {
     auto mapping = shm_ring_lab::detail::platform::open(name, sizeof(shm_ring_lab::detail::SharedHeader));
     if (shm_ring_lab::detail::platform::lock_for(mapping, 5s) !=
         shm_ring_lab::detail::platform::LockResult::acquired) {
         throw std::runtime_error("test child could not acquire the platform lock");
     }
     write_ready(ready_path);
-    // Deliberately bypass cleanup to exercise the documented dead-owner policy.
-    std::_Exit(0);
+    // The crash-lock case deliberately abandons the lock.
+    if (!release_path) std::_Exit(0);
+    wait_for_release(release_path);
+    shm_ring_lab::detail::platform::unlock(mapping);
+    shm_ring_lab::detail::platform::close(mapping);
+    return 0;
 }
 
 int corrupt_frame(const std::string& name) {
@@ -332,7 +336,8 @@ int main(int argc, char** argv) {
         if (argc == 5 && std::string(argv[1]) == "hold-role") return hold_role(argv[2], argv[3], argv[4]);
         if (argc == 4 && std::string(argv[1]) == "compete-role") return compete_role(argv[2], argv[3]);
         if (argc == 4 && std::string(argv[1]) == "empty-wait") return wait_on_empty_then_receive(argv[2], argv[3]);
-        if (argc == 4 && std::string(argv[1]) == "crash-lock") return crash_while_holding_lock(argv[2], argv[3]);
+        if (argc == 4 && std::string(argv[1]) == "crash-lock") return hold_lock(argv[2], argv[3], nullptr);
+        if (argc == 5 && std::string(argv[1]) == "hold-lock") return hold_lock(argv[2], argv[3], argv[4]);
         if (argc == 3 && std::string(argv[1]) == "corrupt-frame") return corrupt_frame(argv[2]);
         if (argc == 3 && std::string(argv[1]) == "corrupt-version") return corrupt_version(argv[2]);
         if (argc == 3 && std::string(argv[1]) == "corrupt-layout") return corrupt_layout(argv[2]);

@@ -438,6 +438,63 @@ void test_full_timeout_and_idle_peer_death(const std::string& peer) {
     expect(Session::remove(name), "cleanup after peer-death test failed");
 }
 
+void test_single_attempt_flow_control(const std::string& peer) {
+    using shm_ring_lab::Message;
+    const auto data_name = unique_name();
+    const auto control_name = unique_name();
+    const auto ready = marker_path(data_name);
+    const auto release = marker_path(control_name);
+    std::filesystem::remove(ready);
+    std::filesystem::remove(release);
+    {
+        auto data = Session::create(data_name, {2, 4});
+        auto control = Session::create(control_name, {2, 4});
+        expect(data.try_receive().status == Status::empty, "open ring should be empty");
+        expect(data.receive(0ms).status == Status::timeout, "legacy empty receive changed");
+        expect(data.try_send(Message(5)) == Status::too_large, "oversized try_send accepted");
+
+        Child holder(peer, {"hold-lock", data_name, ready.string(), release.string()});
+        wait_marker(ready);
+        expect(data.try_receive().status == Status::would_block, "contended read reported empty");
+        expect(data.try_send(Message{9}) == Status::would_block, "contended write succeeded");
+        write_text_file(release, "release");
+        wait_success(holder, 3s, "lock holder");
+
+        const Message first{0, 0xff, 1, 2};
+        const Message next{3};
+        expect(data.try_send(std::as_bytes(std::span{first})) == Status::ok, "first send failed");
+        expect(data.try_send(Message{}) == Status::ok, "zero-byte send failed");
+        expect(data.try_send(next) == Status::would_block, "full ring admitted another frame");
+        expect(data.send(next, 0ms) == Status::timeout, "legacy full send changed");
+
+        // The control process must finish before we release any data capacity.
+        Child producer(peer, {"produce", control_name, "1", "ctl"});
+        wait_success(producer, 3s, "independent control producer");
+        const auto progress = control.try_receive();
+        expect(progress.status == Status::ok && progress.message == Message{'c', 't', 'l', '0'},
+               "control did not progress while data was full");
+
+        const auto short_read = data.try_receive(first.size() - 1);
+        expect(short_read.status == Status::budget_too_small && short_read.message.empty(), "partial receive");
+        expect(data.try_send(next) == Status::would_block, "short read freed a slot");
+        const auto exact = data.try_receive(first.size());
+        expect(exact.status == Status::ok && exact.message == first, "head lost after short read");
+        expect(data.try_send(next) == Status::ok, "retry after drain failed");
+        expect(data.close_writer() == Status::ok, "close failed");
+        expect(data.try_send(next) == Status::closed, "closed writer accepted a frame");
+        const auto zero = data.try_receive(0);
+        expect(zero.status == Status::ok && zero.message.empty(), "zero-byte frame lost");
+        expect(data.try_receive(0).status == Status::budget_too_small, "closed ring skipped head");
+        const auto last = data.try_receive();
+        expect(last.status == Status::ok && last.message == next, "retry payload changed");
+        expect(data.try_receive().status == Status::closed, "missing close or duplicate retry");
+    }
+    std::filesystem::remove(ready);
+    std::filesystem::remove(release);
+    expect(Session::remove(data_name), "data ring cleanup failed");
+    expect(Session::remove(control_name), "control ring cleanup failed");
+}
+
 void test_dead_lock_owner_requires_recreate(const std::string& peer) {
     const auto name = unique_name();
     const auto replacement = unique_name();
@@ -587,7 +644,7 @@ void test_size_and_frame_validation(const std::string& peer) {
         Child corrupter(peer, {"corrupt-frame", frame_name});
         wait_success(corrupter, 3s, "invalid-frame injector");
         auto reader = Session::open(frame_name);
-        const auto frame = reader.receive(100ms);
+        const auto frame = reader.try_receive(0);
         expect(frame.status == Status::invalid_frame,
                "oversized frame from shared memory was not rejected");
         expect(reader.receive(10ms).status == Status::peer_failed,
@@ -1250,6 +1307,7 @@ int main(int argc, char** argv) {
         {"fifo", "FIFO ordering, wraparound, and shutdown", test_fifo_wraparound_and_shutdown},
         {"empty", "empty receive timeout", test_empty_timeout},
         {"full", "full backpressure and idle peer death", test_full_timeout_and_idle_peer_death},
+        {"try", "single-attempt flow control and byte budgets", test_single_attempt_flow_control},
         {"dead-lock", "dead synchronization owner and recreate policy", test_dead_lock_owner_requires_recreate},
         {"initialization", "creator/opener initialization gate", test_initialization_gate},
         {"roles", "duplicate producer/consumer role rejection", test_role_ownership},

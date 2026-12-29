@@ -35,6 +35,9 @@ target_link_libraries(my_app PRIVATE Shuttle::shuttle)
 ```
 
 Include `<shm_ring_lab/session.hpp>` and use `shm_ring_lab::Session`.
+Use `send` and `receive` with a timeout, or use
+[`try_send` and `try_receive`](docs/protocol-v1.md#single-attempt-operations)
+for a single attempt with an optional receive byte limit.
 The target supplies the C++20 requirement, include path and platform libraries.
 Point `CMAKE_PREFIX_PATH` at the absolute installation prefix. For example,
 run the [standalone consumer](tests/consumer/main.cpp) from this repository root.
@@ -73,7 +76,7 @@ With Docker Engine or Docker Desktop already running:
 bash scripts/docker-linux-proof.sh
 ```
 
-The script builds a Debian Bookworm image, builds the project inside it, runs all nine current CTest scenarios three times, then starts a host, producer, and consumer as separate processes. The process proof sends 5,000 ordered frames, checks the received count and full byte stream, and prints the SHA-256 digest. The container reports its actual OS, architecture, compiler, and CMake versions. It does not change Docker daemon networking or security settings.
+The script builds a Debian Bookworm image, builds the project inside it, runs the default CTest suite three times, then starts a host, producer, and consumer as separate processes. The process proof sends 5,000 ordered frames, checks the received count and full byte stream, and prints the SHA-256 digest. The container reports its actual OS, architecture, compiler, and CMake versions. It does not change Docker daemon networking or security settings.
 
 ### Windows (Visual Studio 2022 / MSVC)
 

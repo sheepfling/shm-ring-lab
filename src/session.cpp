@@ -383,7 +383,29 @@ Status Session::send(std::span<const std::byte> bytes, std::chrono::milliseconds
     }
 }
 
+Status Session::try_send(const Message& message) {
+    return try_send(std::as_bytes(std::span{message}));
+}
+
+Status Session::try_send(std::span<const std::byte> bytes) {
+    const auto status = send(bytes, std::chrono::milliseconds::zero());
+    return status == Status::timeout ? Status::would_block : status;
+}
+
+ReceiveResult Session::try_receive(std::size_t max_bytes) {
+    auto result = receive_impl(std::chrono::milliseconds::zero(), max_bytes);
+    if (result.status == Status::timeout) result.status = Status::would_block;
+    return result;
+}
+
 ReceiveResult Session::receive(std::chrono::milliseconds timeout) {
+    auto result = receive_impl(timeout, SIZE_MAX);
+    // Preserve the deadline API's original zero-timeout result.
+    if (result.status == Status::empty) result.status = Status::timeout;
+    return result;
+}
+
+ReceiveResult Session::receive_impl(std::chrono::milliseconds timeout, std::size_t max_bytes) {
     if (!impl_) return {Status::invalid_argument, {}};
     const auto deadline = deadline_from(timeout);
     for (;;) {
@@ -411,6 +433,9 @@ ReceiveResult Session::receive(std::chrono::milliseconds timeout) {
                 header.failed = 1;
                 return {Status::invalid_frame, {}};
             }
+            // Validate the shared length first. A caller budget cannot hide
+            // a malformed frame or release the head slot for reuse.
+            if (payload_size > max_bytes) return {Status::budget_too_small, {}};
             // Copy before freeing the slot: after release, the producer
             // can reuse this storage immediately.
             Message message(payload_size);
@@ -423,6 +448,7 @@ ReceiveResult Session::receive(std::chrono::milliseconds timeout) {
         }
         // A closed writer does not discard anything already in the ring.
         if (header.writer_closed != 0) return {Status::closed, {}};
+        if (timeout <= std::chrono::milliseconds::zero()) return {Status::empty, {}};
 
         guard.mapping = nullptr;
         detail::platform::unlock(impl_->mapping);
@@ -466,6 +492,9 @@ const char* to_string(Status status) noexcept {
     case Status::invalid_frame: return "invalid_frame";
     case Status::role_in_use: return "role_in_use";
     case Status::peer_failed: return "peer_failed";
+    case Status::would_block: return "would_block";
+    case Status::empty: return "empty";
+    case Status::budget_too_small: return "budget_too_small";
     }
     return "unknown";
 }

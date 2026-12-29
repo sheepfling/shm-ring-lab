@@ -24,6 +24,27 @@ The ring is FIFO. A successful `send` publishes one complete frame; a successful
 
 `close_writer` blocks subsequent writes and preserves already queued frames. The reader drains those frames and then receives `closed`. If a writer exits without closing, a waiting reader eventually gets `timeout`; the protocol has no implicit end-of-stream on process exit.
 
+## Single-attempt operations
+
+`try_send(bytes)` and `try_receive(max_bytes)` each attempt the OS lock once.
+They use the same role checks, validation and copying as the deadline API.
+The optional receive budget counts payload bytes in one frame. Omitting it
+allows any valid frame. Both operations can still claim their respective roles.
+
+| Result | Meaning and caller action |
+| --- | --- |
+| `ok` | One complete frame was published or consumed. Advance any caller-owned send sequence only on success. |
+| `would_block` | The lock was unavailable, or a send found the ring full. No frame moved. Service other work before retrying. |
+| `empty` | The reader inspected the ring and found no frame and an open writer. |
+| `budget_too_small` | The next valid frame exceeds the receive budget. It stays at the head. Retry with a larger budget. A zero-byte frame fits a zero-byte budget. |
+| `closed` | The writer is closed. A reader sees this only after all queued frames have drained. |
+
+Other errors keep their existing meanings. A malformed length fails validation
+before the budget check. The deadline methods still report `timeout` on
+unsuccessful zero-duration waits. Neither contention nor an empty ring proves
+peer failure. A polling loop must bound its own work, including the number of
+zero-byte frames it processes.
+
 ## Synchronization and peer death
 
 - POSIX: `shm_open`/`mmap` plus a POSIX named semaphore used as a binary lock. `sem_post` and successful `sem_trywait` operations provide the interprocess serialization/visibility boundary. Standard C++ mutexes and atomics are not assumed to be process-shared.
