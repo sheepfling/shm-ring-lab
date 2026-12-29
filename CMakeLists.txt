@@ -1,5 +1,12 @@
 cmake_minimum_required(VERSION 3.20)
-project(shm_ring_lab VERSION 0.1.1 LANGUAGES CXX)
+# Keep the full Python version for consumers. CMake project versions are numeric.
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/pyproject.toml")
+file(STRINGS "${CMAKE_CURRENT_SOURCE_DIR}/pyproject.toml" shuttle_version_line REGEX "^version = ")
+if(NOT shuttle_version_line MATCHES [[^version = "(([0-9]+[.][0-9]+[.][0-9]+)((a|b|rc)[0-9]+)?)"$]])
+    message(FATAL_ERROR "Expected a canonical Shuttle release version in pyproject.toml")
+endif()
+set(SHUTTLE_FULL_VERSION "${CMAKE_MATCH_1}")
+project(shm_ring_lab VERSION "${CMAKE_MATCH_2}" LANGUAGES CXX)
 
 include(GNUInstallDirs)
 

@@ -8,9 +8,9 @@ writer and one reader. The lab stays runnable as a set of examples and tests.
 **Current milestone — M6.1 and M6.2, release tooling and Python distribution.**
 See the [measurements](benchmarks/README.md), the
 [installation guide](README.md#use-the-c-library) or the
-[standalone consumer](tests/consumer). The package version is 0.1.1.
-The first public release target is **v0.2.0.a0** (Python version
-`0.2.0a0`). Native notifications with a 50 µs spin remain the default.
+[standalone consumer](tests/consumer).
+The first public release target is **v0.0.1a0** (Python version
+`0.0.1a0`). Native notifications with a 50 µs spin remain the default.
 
 ## M1 · Package the C++ library
 
@@ -170,8 +170,10 @@ cases in the downstream Chorda IPC plan. This experiment covers one workload.
 
 ### M6.1 · Release tooling
 
-- [ ] Use a single version source for Python and the numeric CMake version.
-- [ ] Package maintainer commands under `python -m tools.release`. Share
+See the [release guide](docs/releasing.md) for the commands and artifacts.
+
+- [x] Use a single version source for Python and the numeric CMake version.
+- [x] Package maintainer commands under `python -m tools.release`. Share
   utilities for environment checks, builds, tests, validation and checksums.
 - [ ] Exercise a clean release rehearsal in CI without tagging or publishing.
 

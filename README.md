@@ -1,10 +1,11 @@
-# Shared-memory ring lab
+# Shuttle IPC
 
 A small C++20 project for sending bounded messages between two independent processes. Build it, start a consumer, then feed lines to a producer. Each message is copied through a FIFO shared-memory ring.
 
 **Using this in another project?** [Install the Shuttle CMake package](#use-the-c-library).
 For Python, see the [native wheel and two-process example](bindings/python/README.md).
 The [roadmap](ROADMAP.md) covers benchmarks and the first downstream integration.
+See the [alpha release guide](docs/releasing.md) for packaging and checks.
 Licensed under [MIT](LICENSE).
 
 The C++ send API takes a non-owning `std::span<const std::byte>`; use `std::as_bytes(std::span{buffer})` for contiguous storage. The caller's bytes only need to remain valid until `send` returns. This does not change the shared-memory frame format.
@@ -31,7 +32,7 @@ cmake --install build-library --config Release --prefix build-prefix
 In a separate CMake project, link the public target after defining your executable.
 
 ```cmake
-find_package(Shuttle 0.1.1 CONFIG REQUIRED)
+find_package(Shuttle 0.0.1 CONFIG REQUIRED)
 target_link_libraries(my_app PRIVATE Shuttle::shuttle)
 ```
 
