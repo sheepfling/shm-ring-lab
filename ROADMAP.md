@@ -1,0 +1,114 @@
+# Shuttle roadmap
+
+Shuttle is the CMake package for the C++20 transport in this repository.
+The first release should let separately installed C++ and Python programs
+exchange bounded binary messages on one machine. Each direction has one
+writer and one reader. The lab stays runnable as a set of examples and tests.
+
+**Current milestone — M1, package the C++ library.** Start with the
+[installation guide](README.md#use-the-c-library) or the
+[standalone consumer](tests/consumer). The package version is 0.1.0.
+Release tags and published binaries are separate steps.
+
+## M1 · Package the C++ library
+
+- [x] Keep the existing header, namespace, local target and [V1 session
+  contract](docs/v1-contract.md). Export `Shuttle::shuttle` for installed and
+  embedded CMake consumers.
+- [x] Install the library, public header, [MIT license](LICENSE) and relocatable
+  CMake package with version checks and transitive link requirements.
+- [x] Allow a library-only build. Keep the default lab build and optional
+  experiments working without requiring downstream projects to build them.
+- [x] Add a separate CMake project that finds a moved installation, links
+  using only the public target, and verifies binary data and drain after close.
+- [ ] Confirm both the [CI package test](.github/workflows/cmake.yml) and
+  original process tests on Windows, Linux and macOS for the release candidate.
+  Record the source revision, platform, toolchain and results.
+
+During 0.x, CMake accepts a requested major and minor with an equal or newer
+patch in that series. Use `EXACT` to pin a package version. The V1 mapping
+still requires peers from the same compatible build on the same host.
+
+### Local checks on 2026-12-29
+
+Working tree based on `c6fb9ac`, Release builds with typed and fragment
+tests enabled. The standalone consumer opens two handles in one process.
+The lab correctness suite covers separate processes.
+
+| Environment | Lab tests | Consumer after relocation |
+| --- | --- | --- |
+| Windows x64, MSVC 19.51.36248, CMake 4.3.4 | 6/6 passed | 1/1 passed |
+| Ubuntu x86-64 on WSL2, GCC 15.2, CMake 4.2.3 | 6/6 passed | 1/1 passed |
+
+## M2 · Make flow control and lifecycle explicit
+
+Add a duplex helper over two independent sessions, single-attempt send and
+receive results, bounded polling by frame and byte count, and observable
+queue depth, bytes, high-water marks and backpressure. Keep the existing
+deadline API. Document who creates, holds, closes and removes each session.
+
+**Acceptance.** Fill a ring, reject the next write without consuming a
+sequence number in the caller, drain and retry in order. A small read budget
+must preserve the pending frame. Demonstrate control progress while a separate
+data ring is full. Distinguish graceful drain, timeout and terminal failure.
+
+## M3 · Bind Python to the native implementation
+
+Provide an optional Python package and wheels. Wrap the C++ implementation,
+release the GIL during waits and document buffer ownership. Keep the pure
+Python and Java teaching examples independent.
+
+**Acceptance.** From clean installs, test Python to Python, C++ to C++ and
+both mixed directions across real process boundaries. Include empty and
+binary messages, maximum payload, wraparound, pressure, close and cleanup.
+Record the matching native build used by each pair.
+
+## M4 · Measure against local sockets and pipes
+
+Use matched workloads, message sizes and queue limits. Start with ping-pong,
+one-way bursts, simultaneous duplex traffic, slow readers, saturated data with
+control traffic, and idle peers. Cover zero bytes through the configured cap.
+
+**Acceptance.** Verify delivered counts and contents before reporting rates.
+Retain warmup settings, raw results from at least five measured trials,
+median throughput, round-trip p50/p95/p99, CPU, peak resident memory and
+backpressure counts with platform and build details. Use the results to decide
+whether to change the current copying, synchronization or polling strategy.
+
+## M5 · First downstream integration — Ophiuchus
+
+Exercise the existing two-process Campus experiment through an optional
+Chorda adapter maintained downstream. Shuttle builds, tests and installs
+without Ophiuchus. Keep Chorda framing, session binding, sequencing, model
+callbacks and simulation time in the consumer. Keep native single-process
+execution independent of IPC.
+
+1. Preserve the local replay and socket implementation as references. Use
+   the existing 16 KiB application payload limit plus the 36-byte CHD1 header
+   per slot. Start with one complete frame per slot.
+2. Provision four fresh rings for the two duplex lanes, control and data.
+   Validate both handshakes and enforce independent progress and finite
+   deadlines. Use a launcher that works on Windows as well as POSIX.
+3. Deliver the control promise before either effect. Receipt alone grants
+   no simulation progress. The first admission still blocks. After both
+   effects are admitted, work before tick 17 becomes permissible.
+4. Compare admission order, recipients, revocation, settlement and drain
+   against the reference. Exercise wrong-session traffic, a stalled reader
+   and abrupt peer exit. Report unresolved work explicitly.
+
+**Acceptance.** Reproduce the reference outcomes with the installed bindings
+on Windows and POSIX. Track the broader transport and simulation qualification
+cases in the downstream Chorda IPC plan. This experiment covers one workload.
+
+## M6 · Harden and release
+
+Run seeded long-duration load, startup races, malformed frames, allocation
+limits, repeated restart and peer termination during publication and drain.
+Test the Windows abandoned mutex and POSIX lost semaphore cases separately.
+Use fresh names after failure and quarantine resources until detachment is
+known. Keep every failure test under an external deadline.
+
+**Acceptance.** Publish a tested OS, architecture and language matrix with
+known limitations, reproducible commands, retained failure evidence, package
+checksums and release notes. Re-run clean install and consumer tests against
+the exact candidate artifacts before tagging a release.
