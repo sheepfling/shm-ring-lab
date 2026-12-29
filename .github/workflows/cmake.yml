@@ -28,6 +28,17 @@ jobs:
         run: cmake --build build --config Release --parallel 2
       - name: Run correctness suite
         run: ctest --test-dir build --build-config Release --output-on-failure
+      - name: Build and install the library alone
+        run: |
+          cmake -S . -B build-library -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=OFF -DSHUTTLE_BUILD_EXAMPLES=OFF
+          cmake --build build-library --config Release --parallel 2
+          cmake --install build-library --config Release --prefix build-stage
+      - name: Relocate the installation and test a standalone consumer
+        run: |
+          cmake -E rename build-stage build-prefix
+          cmake -S tests/consumer -B build-consumer -DCMAKE_BUILD_TYPE=Release "-DCMAKE_PREFIX_PATH=${{ github.workspace }}/build-prefix"
+          cmake --build build-consumer --config Release --parallel 2
+          ctest --test-dir build-consumer -C Release --no-tests=error --output-on-failure
       - name: Configure the optional adapter labs
         run: cmake -S . -B build-adapters -DCMAKE_BUILD_TYPE=Release -DBUILD_TYPED_EXAMPLES=ON -DBUILD_FRAGMENT_EXAMPLES=ON
       - name: Build the optional adapter labs

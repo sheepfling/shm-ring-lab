@@ -2,6 +2,10 @@
 
 A small C++20 project for sending bounded messages between two independent processes. Build it, start a consumer, then feed lines to a producer. Each message is copied through a FIFO shared-memory ring.
 
+**Using this in another project?** [Install the Shuttle CMake package](#use-the-c-library).
+See the [roadmap](ROADMAP.md) for Python bindings, benchmarks and the first
+downstream integration. Licensed under [MIT](LICENSE).
+
 The C++ send API takes a non-owning `std::span<const std::byte>`; use `std::as_bytes(std::span{buffer})` for contiguous storage. The caller's bytes only need to remain valid until `send` returns. This does not change the shared-memory frame format.
 
 **New here? [Start with the quickstart](docs/start-here.md).** One SPSC ring is
@@ -9,7 +13,47 @@ one-way. Duplex uses two rings, one per direction. The quickstart builds and
 runs a two-process request/reply example. For the smallest working setup
 and the opt-in adapters, follow the [junior walkthrough](docs/lab-path.md). The [source tour](docs/source-tour.md) maps each experiment back to the code.
 
-The first milestone is deliberately SPSC: one writer process and one reader process per ring. It uses operating-system synchronization for correctness; it is not lock-free or zero-copy.
+Each ring has one writer process and one reader process (SPSC). The library
+uses operating-system synchronization and copies whole messages.
+
+## Use the C++ library
+
+With CMake 3.20+ and a C++20 compiler, build and install just the library
+from the repository root. These commands work in PowerShell and POSIX shells.
+
+```sh
+cmake -S . -B build-library -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=OFF -DSHUTTLE_BUILD_EXAMPLES=OFF
+cmake --build build-library --config Release
+cmake --install build-library --config Release --prefix build-prefix
+```
+
+In a separate CMake project, link the public target after defining your executable.
+
+```cmake
+find_package(Shuttle 0.1 CONFIG REQUIRED)
+target_link_libraries(my_app PRIVATE Shuttle::shuttle)
+```
+
+Include `<shm_ring_lab/session.hpp>` and use `shm_ring_lab::Session`.
+The target supplies the C++20 requirement, include path and platform libraries.
+Point `CMAKE_PREFIX_PATH` at the absolute installation prefix. For example,
+run the [standalone consumer](tests/consumer/main.cpp) from this repository root.
+
+```sh
+cmake -S tests/consumer -B build-consumer -DCMAKE_BUILD_TYPE=Release "-DCMAKE_PREFIX_PATH=$PWD/build-prefix"
+cmake --build build-consumer --config Release
+ctest --test-dir build-consumer -C Release --output-on-failure
+```
+
+For a source dependency, replace `find_package` with
+`add_subdirectory(path/to/shm-ring-lab)` and link the same target. Embedded
+builds skip the lab executables, tests and install rules. The existing
+`shm_ring_lab` build target and namespace remain available.
+
+The default package is a static library. Build both peers from the same
+revision with compatible architecture and compiler settings. Package version
+checks cover CMake selection. See the [V1 contract](docs/v1-contract.md) for
+the native shared-memory layout and cleanup rules.
 
 ## Build and test
 
