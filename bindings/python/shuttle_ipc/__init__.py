@@ -8,9 +8,9 @@ from threading import Lock
 from typing import Iterator, NamedTuple, Self
 
 from . import _native
-from ._native import Options, QueueStats, Status
+from ._native import Options, QueueStats, Status, WaitOptions
 
-__all__ = ["Duplex", "Options", "PollResult", "QueueStats", "ReceiveResult", "Session", "Status"]
+__all__ = ["Duplex", "Options", "PollResult", "QueueStats", "ReceiveResult", "Session", "Status", "WaitOptions"]
 
 
 class ReceiveResult(NamedTuple):
@@ -32,12 +32,13 @@ class Session:
         self._lock = Lock()
 
     @classmethod
-    def create(cls, name: str, *, capacity: int = 16, max_payload_bytes: int = 4096) -> Self:
-        return cls(_native.Session.create(name, capacity, max_payload_bytes))
+    def create(cls, name: str, *, capacity: int = 16, max_payload_bytes: int = 4096,
+               wait: WaitOptions = WaitOptions()) -> Self:
+        return cls(_native.Session.create(name, capacity, max_payload_bytes, wait))
 
     @classmethod
-    def open(cls, name: str) -> Self:
-        return cls(_native.Session.open(name))
+    def open(cls, name: str, *, wait: WaitOptions = WaitOptions()) -> Self:
+        return cls(_native.Session.open(name, wait))
 
     @staticmethod
     def remove(name: str) -> bool:
@@ -79,6 +80,11 @@ class Session:
     def options(self) -> Options:
         with self._use() as s:
             return s.options()
+
+    @property
+    def wait_options(self) -> WaitOptions:
+        with self._use() as s:
+            return s.wait_options()
 
     def claim_writer(self, timeout_ms: int = 1000) -> Status:
         with self._use() as s:
@@ -125,8 +131,10 @@ class Duplex:
         self.incoming = incoming
 
     @classmethod
-    def open(cls, outgoing_name: str, incoming_name: str) -> Self:
-        tx, rx = _native.open_duplex(outgoing_name, incoming_name)
+    def open(cls, outgoing_name: str, incoming_name: str, *,
+             outgoing_wait: WaitOptions = WaitOptions(),
+             incoming_wait: WaitOptions = WaitOptions()) -> Self:
+        tx, rx = _native.open_duplex(outgoing_name, incoming_name, outgoing_wait, incoming_wait)
         return cls(Session(tx), Session(rx))
 
     def __enter__(self) -> Self:

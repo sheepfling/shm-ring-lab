@@ -2,6 +2,14 @@ name: IPC benchmarks
 
 on:
   workflow_dispatch:
+    inputs:
+      spin_us:
+        description: Spin budget in microseconds (blank uses the library default)
+        type: string
+      poll_interval_us:
+        description: Retry interval in microseconds (zero uses OS notifications)
+        type: string
+        default: '0'
   pull_request:
     paths:
       - 'benchmarks/compare.py'
@@ -27,17 +35,33 @@ jobs:
       - uses: actions/setup-python@v6
         with:
           python-version: "3.12"
+      - name: Check out the original M4 polling implementation
+        uses: actions/checkout@v4
+        with:
+          ref: a1d5f3e2cda396d850bd5337dc5d8622222576a2
+          path: build/baseline
+      - name: Measure the original wheel on the same host
+        env:
+          BENCH_SOURCE: a1d5f3e2cda396d850bd5337dc5d8622222576a2
+        run: |
+          python -m pip install -v --no-deps --no-cache-dir ./build/baseline --log build-before.log
+          python -I build/baseline/benchmarks/compare.py --out before
       - name: Build and install the local native binding
-        run: python -m pip install -v --no-deps --no-cache-dir . --log build-wheel.log
+        run: python -m pip install -v --no-deps --no-cache-dir --force-reinstall . --log build-wheel.log
       - name: Verify payloads and measure five trials per case
-        run: python -I benchmarks/compare.py --out benchmark-results
+        env:
+          BENCH_SPIN_US: ${{ inputs.spin_us }}
+          BENCH_POLL_INTERVAL_US: ${{ inputs.poll_interval_us }}
+        run: python -I benchmarks/compare.py --out after
       - name: Validate trials and show the comparison
         shell: bash
-        run: python benchmarks/report.py benchmark-results >> "$GITHUB_STEP_SUMMARY"
+        run: python benchmarks/report.py before after >> "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@v4
         if: always()
         with:
           name: ipc-${{ matrix.os }}
           path: |
-            benchmark-results/
+            before/
+            after/
+            build-before.log
             build-wheel.log

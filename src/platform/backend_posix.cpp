@@ -12,6 +12,14 @@
 #include <time.h>
 #include <unistd.h>
 
+#if defined(__linux__)
+#include <linux/futex.h>
+#include <sys/syscall.h>
+#elif defined(__APPLE__) && __has_include(<os/os_sync_wait_on_address.h>)
+#include <os/os_sync_wait_on_address.h>
+#define SHUTTLE_DARWIN_ADDRESS_WAIT 1
+#endif
+
 namespace shm_ring_lab::detail::platform {
 namespace {
 
@@ -147,6 +155,7 @@ LockResult lock_for(Mapping& mapping, std::chrono::milliseconds timeout) noexcep
     auto* semaphore = static_cast<sem_t*>(mapping.sync_handle);
     if (timeout < std::chrono::milliseconds::zero()) timeout = std::chrono::milliseconds::zero();
     const auto deadline = std::chrono::steady_clock::now() + timeout;
+    unsigned retries = 0;
     bool first_attempt = true;
     for (;;) {
         if (!first_attempt && std::chrono::steady_clock::now() >= deadline) return LockResult::timeout;
@@ -156,9 +165,54 @@ LockResult lock_for(Mapping& mapping, std::chrono::milliseconds timeout) noexcep
         if (errno == EINTR) continue;
         if (errno != EAGAIN) return LockResult::failed;
         if (std::chrono::steady_clock::now() >= deadline) return LockResult::timeout;
+        // A spinner can briefly race the publisher for the lock. Avoid a
+        // millisecond sleep for a critical section that is already ending.
+        if (++retries <= 32) {
+            std::this_thread::yield();
+            continue;
+        }
         std::this_thread::sleep_for(std::min(std::chrono::milliseconds(1),
             std::chrono::duration_cast<std::chrono::milliseconds>(deadline - std::chrono::steady_clock::now())));
     }
+}
+
+bool wait_for_change(Mapping&, std::uint32_t& word, Waiter role,
+                     std::chrono::nanoseconds timeout) noexcept {
+    const auto expected = static_cast<std::uint32_t>(role);
+#if defined(__linux__)
+    const auto seconds = std::chrono::duration_cast<std::chrono::seconds>(timeout);
+    const timespec ts{static_cast<time_t>(seconds.count()),
+                      static_cast<long>((timeout - seconds).count())};
+    const auto result = ::syscall(SYS_futex, &word, FUTEX_WAIT, expected, &ts, nullptr, 0);
+    return result == 0 || errno == EAGAIN || errno == EINTR || errno == ETIMEDOUT;
+#else
+#if defined(SHUTTLE_DARWIN_ADDRESS_WAIT)
+    if (__builtin_available(macOS 14.4, *)) {
+        const int result = os_sync_wait_on_address_with_timeout(
+            &word, expected, sizeof(word), OS_SYNC_WAIT_ON_ADDRESS_SHARED,
+            OS_CLOCK_MACH_ABSOLUTE_TIME, static_cast<std::uint64_t>(timeout.count()));
+        return result >= 0 || errno == EINTR || errno == ETIMEDOUT || errno == EFAULT;
+    }
+#else
+    (void)word;
+    (void)expected;
+#endif
+    // Preserve older deployment targets without a shared address wait API.
+    std::this_thread::sleep_for(std::min(timeout, std::chrono::nanoseconds(1000000)));
+    return true;
+#endif
+}
+
+void notify(Mapping&, std::uint32_t& word, Waiter) noexcept {
+#if defined(__linux__)
+    (void)::syscall(SYS_futex, &word, FUTEX_WAKE, 1, nullptr, nullptr, 0);
+#elif defined(SHUTTLE_DARWIN_ADDRESS_WAIT)
+    if (__builtin_available(macOS 14.4, *)) {
+        (void)os_sync_wake_by_address_all(&word, sizeof(word), OS_SYNC_WAKE_BY_ADDRESS_SHARED);
+    }
+#else
+    (void)word;
+#endif
 }
 
 void unlock(Mapping& mapping) noexcept {

@@ -29,7 +29,9 @@ struct SharedHeader {
     std::uint32_t count;
     std::uint32_t writer_closed;
     std::uint32_t failed;
-    std::uint32_t reserved;
+    // Former reserved word. A full and an empty ring are mutually
+    // exclusive. Only one SPSC role can be parked at a time.
+    std::uint32_t waiter;
     std::uint64_t writer_pid;
     std::uint64_t reader_pid;
 };

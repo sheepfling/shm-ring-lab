@@ -19,7 +19,7 @@ import threading
 import time
 import traceback
 
-from shuttle_ipc import Session, Status
+from shuttle_ipc import Session, Status, WaitOptions
 
 
 TRANSPORTS = ("shuttle", "shuttle-spin", "socket", "pipe")
@@ -36,6 +36,10 @@ CASES = (
     ("control", 64, 500, 1),
     ("idle", 64, 1, 1),
 )
+# Spawned workers inherit the same settings as the parent. The spin-only
+# control still uses try operations and never enters a deadline wait.
+WAIT = WaitOptions(spin_us=int(os.getenv("BENCH_SPIN_US") or WaitOptions().spin_us),
+                   poll_interval_us=int(os.getenv("BENCH_POLL_INTERVAL_US") or 0))
 CTX = mp.get_context("spawn")
 clock = time.perf_counter_ns
 
@@ -114,7 +118,7 @@ def channel(kind, endpoint, size, stack):
         send = stack.enter_context(tx).send_bytes
         read = stack.enter_context(rx).recv_bytes
     else:
-        tx, rx = (stack.enter_context(Session.open(name)) for name in endpoint)
+        tx, rx = (stack.enter_context(Session.open(name, wait=WAIT)) for name in endpoint)
         if tx.claim_writer() != Status.OK or rx.claim_reader() != Status.OK:
             raise RuntimeError("ring claim failed")
         spin = kind == "shuttle-spin"
@@ -349,6 +353,7 @@ def main():
         cpu = subprocess.check_output(["sysctl", "-n", "machdep.cpu.brand_string"], text=True).strip()
     metadata = dict(platform=platform.platform(), cpu=cpu, machine=platform.machine(),
                     logical_cpus=os.cpu_count(), python=sys.version, version=importlib.metadata.version("shuttle-ipc"),
+                    spin_us=WAIT.spin_us, poll_interval_us=WAIT.poll_interval_us,
                     revision=os.getenv("GITHUB_SHA"), source=os.getenv("BENCH_SOURCE"),
                     socket_family="AF_INET" if sys.platform == "win32" else "AF_UNIX",
                     trials=1 if args.smoke else args.trials, seed=4104, smoke=args.smoke)

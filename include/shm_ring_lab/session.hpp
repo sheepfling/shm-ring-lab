@@ -12,6 +12,13 @@ namespace shm_ring_lab {
 
 using Message = std::vector<std::uint8_t>;
 
+// Local to this handle. Zero spin parks immediately. A positive poll
+// interval selects periodic retries instead of OS notifications after spin.
+struct WaitOptions {
+    std::uint32_t spin_us = 50;
+    std::uint32_t poll_interval_us = 0;
+};
+
 struct Options {
     std::uint32_t capacity = 16;
     std::uint32_t max_payload_bytes = 4096;
@@ -64,8 +71,8 @@ struct QueueStats {
 // out of the bounded ring; no process-local pointers cross the mapping.
 class Session {
 public:
-    static Session create(const std::string& name, Options options = {});
-    static Session open(const std::string& name);
+    static Session create(const std::string& name, Options options = {}, WaitOptions wait = {});
+    static Session open(const std::string& name, WaitOptions wait = {});
     // Explicit lifecycle operation only: this cannot detect remote mappings.
     // On POSIX, unlinking while a peer is mapped leaves that peer on the old
     // object and permits a same-name create to split the session namespace.
@@ -115,6 +122,7 @@ public:
     Status close_writer(std::chrono::milliseconds timeout = std::chrono::seconds(1));
 
     Options options() const noexcept;
+    WaitOptions wait_options() const noexcept;
 
 private:
     ReceiveResult receive_impl(std::chrono::milliseconds timeout, std::size_t max_bytes);
@@ -127,7 +135,8 @@ private:
 // opposite order. Closing the outgoing writer leaves incoming usable.
 class Duplex {
 public:
-    static Duplex open(const std::string& outgoing_name, const std::string& incoming_name);
+    static Duplex open(const std::string& outgoing_name, const std::string& incoming_name,
+                       WaitOptions outgoing_wait = {}, WaitOptions incoming_wait = {});
     Session& outgoing() noexcept { return outgoing_; }
     Session& incoming() noexcept { return incoming_; }
 

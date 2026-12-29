@@ -31,6 +31,32 @@ std::intptr_t as_integer(HANDLE value) noexcept {
     return reinterpret_cast<std::intptr_t>(value);
 }
 
+void attach_events(Mapping& mapping, const std::string& name, bool create) {
+    try {
+        const auto attach = [&](const wchar_t* prefix) {
+            const auto key = prefix + std::wstring(name.begin(), name.end());
+            HANDLE event = create
+                ? ::CreateEventW(nullptr, FALSE, FALSE, key.c_str())
+                : ::OpenEventW(SYNCHRONIZE | EVENT_MODIFY_STATE, FALSE, key.c_str());
+            const auto error = ::GetLastError();
+            if (!event) {
+                if (!create && error == ERROR_FILE_NOT_FOUND) throw NotReady("event not published yet");
+                throw std::runtime_error(windows_error("attach event", error));
+            }
+            if (create && error == ERROR_ALREADY_EXISTS) {
+                ::CloseHandle(event);
+                throw std::runtime_error("session event already exists");
+            }
+            return event;
+        };
+        mapping.readable = attach(L"Local\\srlr_");
+        mapping.writable = attach(L"Local\\srlw_");
+    } catch (...) {
+        close(mapping);
+        throw;
+    }
+}
+
 } // namespace
 
 Mapping create(const std::string& canonical_name, std::size_t bytes) {
@@ -73,6 +99,7 @@ Mapping create(const std::string& canonical_name, std::size_t bytes) {
         throw std::runtime_error("session synchronization name already exists");
     }
     mapping.sync_handle = mutex;
+    attach_events(mapping, canonical_name, true);
     return mapping;
 }
 
@@ -104,6 +131,7 @@ Mapping open(const std::string& canonical_name, std::size_t initial_bytes) {
         throw std::runtime_error(windows_error("OpenMutexW", error));
     }
     mapping.sync_handle = mutex;
+    attach_events(mapping, canonical_name, false);
     return mapping;
 }
 
@@ -124,6 +152,9 @@ bool ensure_mapped_size(Mapping& mapping, std::size_t required_bytes) noexcept {
 }
 
 void close(Mapping& mapping) noexcept {
+    if (mapping.readable) ::CloseHandle(mapping.readable);
+    if (mapping.writable) ::CloseHandle(mapping.writable);
+    mapping.readable = mapping.writable = nullptr;
     if (mapping.sync_handle != nullptr) {
         ::CloseHandle(static_cast<HANDLE>(mapping.sync_handle));
         mapping.sync_handle = nullptr;
@@ -153,6 +184,19 @@ LockResult lock_for(Mapping& mapping, std::chrono::milliseconds timeout) noexcep
     if (result == WAIT_ABANDONED) return LockResult::abandoned;
     if (result == WAIT_TIMEOUT) return LockResult::timeout;
     return LockResult::failed;
+}
+
+bool wait_for_change(Mapping& mapping, std::uint32_t&, Waiter role,
+                     std::chrono::nanoseconds timeout) noexcept {
+    const auto event = role == Waiter::reader ? mapping.readable : mapping.writable;
+    const auto ms = std::chrono::ceil<std::chrono::milliseconds>(timeout);
+    const auto result = ::WaitForSingleObject(event, static_cast<DWORD>(ms.count()));
+    return result == WAIT_OBJECT_0 || result == WAIT_TIMEOUT;
+}
+
+void notify(Mapping& mapping, std::uint32_t&, Waiter role) noexcept {
+    // Auto-reset events retain a signal even if it arrives before the wait.
+    ::SetEvent(role == Waiter::reader ? mapping.readable : mapping.writable);
 }
 
 void unlock(Mapping& mapping) noexcept {

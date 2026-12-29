@@ -36,6 +36,12 @@ NB_MODULE(_native, m) {
         .value("EMPTY", Status::empty)
         .value("BUDGET_TOO_SMALL", Status::budget_too_small);
 
+    nb::class_<WaitOptions>(m, "WaitOptions")
+        .def(nb::init<std::uint32_t, std::uint32_t>(),
+             nb::arg("spin_us") = WaitOptions{}.spin_us,
+             nb::arg("poll_interval_us") = WaitOptions{}.poll_interval_us)
+        .def_ro("spin_us", &WaitOptions::spin_us)
+        .def_ro("poll_interval_us", &WaitOptions::poll_interval_us);
     nb::class_<Options>(m, "Options")
         .def_ro("capacity", &Options::capacity)
         .def_ro("max_payload_bytes", &Options::max_payload_bytes);
@@ -49,8 +55,9 @@ NB_MODULE(_native, m) {
         .def_ro("writer_closed", &QueueStats::writer_closed);
 
     nb::class_<Session>(m, "Session")
-        .def_static("create", [](const std::string& name, std::uint32_t slots, std::uint32_t size) {
-            return Session::create(name, {slots, size});
+        .def_static("create", [](const std::string& name, std::uint32_t slots, std::uint32_t size,
+                                 WaitOptions wait) {
+            return Session::create(name, {slots, size}, wait);
         }, Unlocked())
         .def_static("open", &Session::open, Unlocked())
         .def_static("remove", &Session::remove, Unlocked())
@@ -60,6 +67,7 @@ NB_MODULE(_native, m) {
             Session retired(std::move(s));
         })
         .def("options", &Session::options)
+        .def("wait_options", &Session::wait_options)
         .def("claim_writer", [](Session& s, std::int64_t ms) {
             return s.claim_writer(Milliseconds(ms));
         }, Unlocked())
@@ -109,10 +117,11 @@ NB_MODULE(_native, m) {
         })
         .def("try_stats", &Session::try_stats, Unlocked());
 
-    m.def("open_duplex", [](const std::string& outgoing, const std::string& incoming) {
+    m.def("open_duplex", [](const std::string& outgoing, const std::string& incoming,
+                            WaitOptions outgoing_wait, WaitOptions incoming_wait) {
         auto pair = [&] {
             nb::gil_scoped_release release;
-            return Duplex::open(outgoing, incoming);
+            return Duplex::open(outgoing, incoming, outgoing_wait, incoming_wait);
         }();
         return nb::make_tuple(std::move(pair.outgoing()), std::move(pair.incoming()));
     });
