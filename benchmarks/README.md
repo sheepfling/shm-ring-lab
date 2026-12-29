@@ -1,5 +1,8 @@
 # Shuttle, sockets and pipes from Python
 
+**[See the paired before and after results for configurable waits](waits.md).**
+The original M4 measurements below used fixed polling.
+
 [Full measurements](results/2026-12-29/measurements.md) · [Raw trials and host details](results/2026-12-29) · [Actions run](https://github.com/sheepfling/shm-ring-lab/actions/runs/52587241741)
 
 On 2026-12-29 we compared the installed `shuttle-ipc` 0.1.1 wheel with
@@ -65,10 +68,10 @@ Median payload MiB/s, higher is better. Duplex sums both directions.
 - **Duplex** favored sockets by median on all four hosts. A fast one-way
   stream did not guarantee fast two-way traffic.
 
-## What to change first
+## Original recommendation
 
-Prioritize the wait strategy for request/reply. The [current deadline
-loop](../src/session.cpp) requests up to 1 ms of sleep when it finds a full
+Prioritize the wait strategy for request/reply. The [original deadline
+loop](https://github.com/sheepfling/shm-ring-lab/blob/a1d5f3e/src/session.cpp) requested up to 1 ms of sleep when it finds a full
 or empty ring. Wakeup can take longer and an echo can wait on both sides.
 Polling the same rings immediately changes latency dramatically while
 keeping message copies and native locking in place. This comparison also

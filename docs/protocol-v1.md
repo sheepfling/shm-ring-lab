@@ -20,9 +20,52 @@ On Windows an opener initially maps only the fixed header prefix, validates the 
 
 ## Ordering, pressure, and close
 
-The ring is FIFO. A successful `send` publishes one complete frame; a successful `receive` returns one whole frame. Empty reads and full writes poll under a short lock, releasing it between attempts, and stop at the caller's steady-clock deadline. There is no unbounded wait API. A zero-byte message is valid. The C++ API accepts a byte span (or the convenience `Message` container). An outgoing message above the configured maximum returns `too_large`; a stored length above the maximum marks the session failed and returns `invalid_frame`.
+The ring is FIFO. A successful `send` publishes one complete frame; a successful `receive` returns one whole frame. Empty reads and full writes use a configurable spin followed by a bounded wait. They release the lock between attempts and keep the original steady-clock deadline. There is no unbounded wait API. A zero-byte message is valid. The C++ API accepts a byte span (or the convenience `Message` container). An outgoing message above the configured maximum returns `too_large`; a stored length above the maximum marks the session failed and returns `invalid_frame`.
 
 `close_writer` blocks subsequent writes and preserves already queued frames. The reader drains those frames and then receives `closed`. If a writer exits without closing, a waiting reader eventually gets `timeout`; the protocol has no implicit end-of-stream on process exit.
+
+## Configuring deadline waits
+
+`WaitOptions` belongs to the local handle. The creator and each opener can
+choose independently. A duplex endpoint accepts separate outgoing and
+incoming policies. Times here are **microseconds**. The operation timeout
+remains in **milliseconds**.
+
+```cpp
+using namespace shm_ring_lab;
+auto owner = Session::create("events", {64, 1024}, {.spin_us = 0});
+auto peer = Session::open("events", {.spin_us = 25});
+auto policy = peer.wait_options();
+```
+
+| Setting | Effect on an empty receive or full send |
+|---|---|
+| Default `{50, 0}` | Retry for up to 50 us, then wait for a notification. |
+| `{0, 0}` | Skip spinning and wait for a notification immediately. |
+| `{0, 1000}` | Retry at a requested 1 ms interval, like the original polling policy. |
+
+The first value (`spin_us`) is a single budget per call, starting at the
+first unsuccessful queue check. A positive `poll_interval_us` chooses timed
+retries after that budget. Both fields are unsigned 32-bit integers. A
+spin budget longer than the operation timeout can keep a core busy for the
+entire call. Try operations, nonpositive deadlines, batch polling and stats
+never enter this wait. Startup and acquisition of the OS lock are separate.
+
+The former reserved 32-bit header word records a parked reader (1), a parked
+writer (2) or neither (0). A full queue and an empty queue cannot coexist.
+Registration takes place under the lock. Publishing, receiving, draining a
+batch, closing or failing clears the registration and signals under that
+same lock. Timed-out registrations may leave a redundant wake. The caller
+always reacquires the lock and rechecks state before accessing a frame.
+
+Linux uses a shared futex. On macOS 14.4+ with a supporting SDK, the
+[shared address wait](https://developer.apple.com/documentation/os/os_sync_wait_on_address_flags_t/os_sync_wait_on_address_shared)
+also compares the registration before parking. Earlier macOS releases and
+builds without those APIs fall back to 1 ms retries after the spin. Windows
+uses two named auto-reset events that retain early signals until consumed.
+Windows opens both events as part of session setup. The header size and
+slot format are unchanged. **Upgrade both processes together** because
+older peers require that word to remain zero and lack wake support.
 
 ## Single-attempt operations
 

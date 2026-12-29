@@ -93,6 +93,9 @@ Record the matching native build used by each pair.
 - [x] Retain [raw trials and measurements](benchmarks/README.md) for Linux,
   Windows and Intel macOS. Keep the [workflow](.github/workflows/benchmarks.yml)
   repeatable without a performance threshold.
+- [x] Replace fixed queue polling with [configurable waits](docs/protocol-v1.md#configuring-deadline-waits).
+  Compare the original and updated wheels on the [same hosts](benchmarks/waits.md),
+  including idle and active CPU costs.
 
 **Acceptance.** Verify delivered counts and contents before reporting rates.
 Retain warmup settings, raw results from at least five measured trials,

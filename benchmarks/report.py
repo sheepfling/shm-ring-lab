@@ -35,7 +35,13 @@ def load_run(path):
 
 def report(path):
     host, rows = load_run(path)
-    print(f"## {path.name} ({host['trials']} trials per case)\n")
+    label = path.name
+    if label in ("before", "after", "park") and path.parent.name:
+        label = f"{path.parent.name} / {label}"
+    print(f"## {label} ({host['trials']} trials per case)\n")
+    if "spin_us" in host:
+        print(f"Spin budget {host['spin_us']} us, poll interval {host['poll_interval_us']} us "
+              "(zero selects notifications).\n")
     print("| Case | Bytes | Transport | msg/s | MiB/s | RTT p50 / p95 / p99 (us) "
           "| CPU % | Peak MiB | Stalls | Time ms |")
     print("|---|---:|---|---:|---:|---:|---:|---:|---:|---:|")
