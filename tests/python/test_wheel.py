@@ -30,10 +30,8 @@ def frame(index):
     return bytes([index]) * index
 
 
-def python_peer(mode, name, ready):
-    # The independent C++ peer uses native notifications. Cover both
-    # mixed directions as well as two Python pipe peers across processes.
-    with Session.open(name, wait=WaitOptions(spin_us=0, notification="pipe")) as ring:
+def python_peer(backend, mode, name, ready):
+    with Session.open(name, wait=WaitOptions(spin_us=0, notification=backend)) as ring:
         if mode == "write":
             assert ring.claim_writer() == Status.OK
             assert ring.try_send(frame(0)) == Status.OK
@@ -71,7 +69,12 @@ class WheelTests(unittest.TestCase):
         return name, ring
 
     def test_process_matrix(self):
-        commands = {"Python": [sys.executable, "-I", __file__], "C++": [str(PEER)]}
+        # Exercise both wake directions across independently configured peers.
+        commands = {
+            "Python/native": [sys.executable, "-I", __file__, "native"],
+            "Python/pipe": [sys.executable, "-I", __file__, "pipe"],
+            "C++": [str(PEER)],
+        }
         for sender, receiver in itertools.product(commands, repeat=2):
             with self.subTest(sender=sender, receiver=receiver), tempfile.TemporaryDirectory() as tmp:
                 name, owner = self.create(size=1 << 20)
@@ -130,6 +133,7 @@ class WheelTests(unittest.TestCase):
             self.assertEqual(pair.incoming.wait_options.spin_us, 0)
             self.assertEqual(pair.incoming.wait_options.poll_interval_us, 0)
             self.assertEqual(pair.incoming.receive(5).status, Status.TIMEOUT)
+            self.assertGreater(pair.incoming.try_stats().wait_calls, 0)
             self.assertEqual(pair.incoming.try_receive().status, Status.EMPTY)
         self.assertEqual(parked.notification, "native")
         self.assertEqual(polling.notification, "poll")
@@ -199,7 +203,7 @@ class WheelTests(unittest.TestCase):
 if __name__ == "__main__":
     if not __debug__:
         raise RuntimeError("tests require assertions")
-    if len(sys.argv) == 4:
+    if len(sys.argv) == 5 and sys.argv[1] in ("native", "pipe"):
         python_peer(*sys.argv[1:])
     else:
         PEER = Path(sys.argv.pop(1)).resolve(strict=True)

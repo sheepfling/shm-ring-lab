@@ -32,8 +32,8 @@ millisecond timeout bounds both phases. The policy stays local to the handle.
 ```python
 from shuttle_ipc import Duplex, Session, WaitOptions
 
-idle = WaitOptions(spin_us=0)
-burst = WaitOptions(spin_us=25)
+idle = WaitOptions(notification="pipe", spin_us=0)
+burst = WaitOptions(notification="native", spin_us=50)
 with Session.open("orders_001", wait=idle) as reader:
     print(reader.wait_options.spin_us)
 
@@ -42,9 +42,20 @@ with Duplex.open("requests", "replies", outgoing_wait=burst, incoming_wait=idle)
 ```
 
 The names must already exist. `Session.create` also accepts `wait=`.
-`WaitOptions(spin_us=0, poll_interval_us=1000)` selects 1 ms polling.
-Older macOS systems before 14.4 use a timed fallback. Both peers need
-matching builds for the shared notification state.
+`notification="pipe"` sends a one-byte wakeup for a parked peer. The message
+still travels through shared memory. `notification="poll"` defaults to 1 ms
+between retries. For example, `WaitOptions(notification="poll", spin_us=0)`
+skips the spin. With `notification="auto"` (the default), a positive
+`poll_interval_us` selects polling and zero selects native notifications.
+Explicit native or pipe settings reject positive polling intervals.
+
+The two ends can choose different policies. Inspect the resolved policy
+with `reader.wait_options.notification`. After a successful `try_stats()`
+call, `wait_calls` counts how often that handle entered a post-spin wait.
+On macOS before 14.4 native waits have a timed fallback. Both peers need
+matching builds. On Linux and macOS, peers using pipes must run as the
+same user and share the same `/tmp` directory. Call `Session.remove` after all handles are closed to remove
+the FIFO names along with the session.
 
 ## Exchange bytes between processes
 

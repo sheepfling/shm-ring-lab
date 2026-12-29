@@ -96,6 +96,9 @@ Record the matching native build used by each pair.
 - [x] Replace fixed queue polling with [configurable waits](docs/protocol-v1.md#configuring-deadline-waits).
   Compare the original and updated wheels on the [same hosts](benchmarks/waits.md),
   including idle and active CPU costs.
+- [x] Add opt-in pipe notifications for empty and full queues. Measure
+  [six wait configurations](benchmarks/notifications.md) with each backend
+  at zero and 50 µs of spin, including requests after an idle period.
 
 **Acceptance.** Verify delivered counts and contents before reporting rates.
 Retain warmup settings, raw results from at least five measured trials,
