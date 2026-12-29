@@ -39,6 +39,17 @@ python -m pip install --no-index --find-links dist/0.0.1a0 --only-binary=:all: s
 python -I -c "from shuttle_ipc import WaitOptions; print(WaitOptions().notification)"
 ```
 
+## Optional consumer check
+
+Run from the downstream checkout using the interpreter with the test
+wheel installed. Isolated mode keeps the two repositories' `tools`
+modules separate. The suite skips when the binding is absent, so confirm
+that all four tests run.
+
+```sh
+python -IB -m unittest discover -s tools/distributed_organs -p "test_campus_shuttle.py" -v
+```
+
 ## Candidate assembly
 
 The [wheel workflow](../.github/workflows/wheels.yml) tests each wheel
