@@ -5,7 +5,7 @@ The first release should let separately installed C++ and Python programs
 exchange bounded binary messages on one machine. Each direction has one
 writer and one reader. The lab stays runnable as a set of examples and tests.
 
-**Current milestone — [M5, first downstream integration](#m5--first-downstream-integration--ophiuchus).**
+**Current milestone — M6.1 and M6.2, release tooling and Python distribution.**
 See the [measurements](benchmarks/README.md), the
 [installation guide](README.md#use-the-c-library) or the
 [standalone consumer](tests/consumer). The package version is 0.1.1.
@@ -130,9 +130,16 @@ Linux used the M4 CI wheel on CPython 3.14. Tests covered foreign session
 tokens, trailing bytes, control progress with a full data ring, bounded
 send timeout and unresolved work after abrupt peer exit.
 
-Next, run this downstream suite against the same candidate wheel builds
-used for release qualification. This first pass covers the trusted Campus
-fixture only. It does not qualify general distributed scheduling.
+**M5 verified on all three x64 platforms.** On 2026-12-29, downstream
+commit `ad677ea` built and installed Shuttle `4fc1e6c` on hosted Windows,
+Linux and Intel macOS with CPython 3.12. Each passed the control and data
+lane tests, failure cases and comparison against the same saved socket
+reference. POSIX also ran the live socket comparison. Downstream Actions
+runs 52606862011 and 52606986179 retain the per-platform results.
+[Shuttle C++ tests](https://github.com/sheepfling/shm-ring-lab/actions/runs/52606727214)
+and [x64 wheel checks](https://github.com/sheepfling/shm-ring-lab/actions/runs/52606727117)
+passed separately. This covers one trusted workload. The release wheels
+will be checked again under M6.6.
 
 ### Trial requirements
 
