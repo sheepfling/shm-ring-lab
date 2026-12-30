@@ -80,10 +80,72 @@ When changing the target, update the rehearsal's expected tag, the sample
 consumer's requested version and the installation examples. Use matching
 builds for both processes.
 
-Before publishing, qualify the candidate wheels in the downstream consumer,
-review reliability results, and configure separate
-[trusted publishers](https://docs.pypi.org/trusted-publishers/creating-a-project-through-oidc/)
-for TestPyPI and PyPI. Rehearse on TestPyPI first. In a clean environment
-on each target, install the exact alpha from that index and compare the
-downloaded wheel hash with the approved manifest. Promote the tested files
-without rebuilding. Publishing and tagging are separate release decisions.
+### Configure Trusted Publishing
+
+Use a separate [TestPyPI account](https://test.pypi.org/account/register/).
+Verify the email, set up two-factor authentication and save recovery codes
+privately. Under [TestPyPI publishing](https://test.pypi.org/manage/account/publishing/),
+choose GitHub and add a pending publisher with these values.
+
+| Field | TestPyPI | Production PyPI |
+|---|---|---|
+| Project | `shuttle-ipc` | `shuttle-ipc` |
+| Owner | `sheepfling` | `sheepfling` |
+| Repository | `shm-ring-lab` | `shm-ring-lab` |
+| Workflow filename | `publish.yml` | `publish.yml` |
+| Environment | `testpypi` | `pypi` |
+
+For a later production release use the separate
+[PyPI publishing page](https://pypi.org/manage/account/publishing/).
+The first successful upload creates the project. Pending publishers
+do not reserve names. If you already own a project, use its publishing
+settings instead. No long-lived token is needed. See the
+[Trusted Publishing guide](https://docs.pypi.org/trusted-publishers/creating-a-project-through-oidc/).
+
+Both [GitHub environments](https://github.com/sheepfling/shm-ring-lab/settings/environments)
+restrict deployments to the `main` branch and require approval by
+`sheepfling`. The maintainer can approve their own manual run. Do not
+grant pull requests the upload permission.
+
+### Stage, rehearse and publish
+
+[Publish Shuttle IPC](../.github/workflows/publish.yml) pins the reviewed
+artifact from run `52608119939` and checks the exact four files against
+[the committed hashes](rehearsals/460b92e.sha256). For a new candidate,
+review and update both the run ID and the manifest path in
+[tools/registry.py](../tools/registry.py) together. If the artifact expires,
+run a fresh rehearsal and review the new hashes. Do not silently rebuild
+an already staged release.
+
+Run the following from the repository root with the release dependencies
+installed. Use a fresh output path for staging. The manifest stays outside
+the upload directory.
+
+```sh
+python -m tools.registry stage candidate upload
+python -m tools.release verify --output upload
+python -m tools.registry check local
+```
+
+Pull requests touching the publishing workflow run an offline rehearsal.
+After the workflow reaches `main`, open
+[GitHub Actions](https://github.com/sheepfling/shm-ring-lab/actions/workflows/publish.yml),
+choose **Run workflow** on `main` and select a destination.
+
+1. **rehearse** runs the offline checks without an upload.
+2. **testpypi** pauses for environment approval, uploads the reviewed
+   source archive and wheels, then verifies the index hashes and installs
+   the matching wheel in a clean environment on Linux, Windows and Intel
+   macOS. If installation fails after upload, rerun the failed checks.
+   Avoid resubmitting files already on the index.
+3. **pypi** requires a separate manual run. First qualify the release
+   artifacts downstream and review reliability results. The workflow
+   checks TestPyPI on all three hosts before requesting production
+   approval. It promotes the same files, then repeats the checks on PyPI.
+
+To repeat just the index checks without uploading, use
+`python -m tools.registry check testpypi` or
+`python -m tools.registry check pypi`. Each checks the release inventory,
+downloads a compatible wheel from a single index, verifies its hash before
+installation and exercises typing, wait settings and duplex messaging.
+Tagging remains a separate decision.

@@ -184,8 +184,15 @@ See the [release guide](docs/releasing.md) for the commands and artifacts.
 - [x] Build a source distribution and platform wheels, verify metadata,
   typing, license and checksums, and test installs outside the checkout.
   CPython 3.12–3.15 passed on Windows x64, Linux x86-64 and Intel macOS.
-- [ ] Configure trusted publishing, rehearse installation from TestPyPI,
-  then publish the verified alpha to PyPI after approval.
+- [x] Configure separate GitHub approval environments restricted to `main`.
+  Automate hash-checked staging, isolated installs and the
+  [manual publication workflow](.github/workflows/publish.yml). The
+  [offline rehearsal](https://github.com/sheepfling/shm-ring-lab/actions/runs/52618337130)
+  passed on all three x64 hosts with both upload jobs skipped.
+- [ ] Register the pending [TestPyPI publisher](docs/releasing.md#configure-trusted-publishing),
+  upload the alpha with approval and verify all three index installs.
+- [ ] After downstream qualification and release approval, activate the
+  separate PyPI publisher and promote the identical files. Verify installs.
 
 ### M6.3 · C++ distribution
 
