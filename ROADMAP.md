@@ -8,9 +8,9 @@ writer and one reader. The lab stays runnable as a set of examples and tests.
 **Current milestone — M6.1 and M6.2, release tooling and Python distribution.**
 See the [measurements](benchmarks/README.md), the
 [installation guide](README.md#use-the-c-library) or the
-[standalone consumer](tests/consumer). The package version is 0.1.1.
-The first public release target is **v0.2.0.a0** (Python version
-`0.2.0a0`). Native notifications with a 50 µs spin remain the default.
+[standalone consumer](tests/consumer).
+The first public release target is **v0.0.1a0** (Python version
+`0.0.1a0`). Native notifications with a 50 µs spin remain the default.
 
 ## M1 · Package the C++ library
 
@@ -118,8 +118,7 @@ native extension. Native notifications with a 50 µs spin remain the default.
 From that Ophiuchus checkout with the wheel installed, run
 
 ```sh
-python -B tools/distributed_organs/run_shuttle_lab.py
-python -B -m unittest discover -s tools/distributed_organs -p "test_campus_shuttle.py" -v
+python -IB -m unittest discover -s tools/distributed_organs -p "test_campus_shuttle.py" -v
 ```
 
 Windows 11 x64 and Linux x86-64 under WSL matched all eleven outcome
@@ -170,15 +169,21 @@ cases in the downstream Chorda IPC plan. This experiment covers one workload.
 
 ### M6.1 · Release tooling
 
-- [ ] Use a single version source for Python and the numeric CMake version.
-- [ ] Package maintainer commands under `python -m tools.release`. Share
+See the [release guide](docs/releasing.md) for the commands and artifacts.
+
+- [x] Use a single version source for Python and the numeric CMake version.
+- [x] Package maintainer commands under `python -m tools.release`. Share
   utilities for environment checks, builds, tests, validation and checksums.
-- [ ] Exercise a clean release rehearsal in CI without tagging or publishing.
+- [x] Exercise a clean release rehearsal in CI without tagging or publishing.
+  The [first alpha rehearsal](https://github.com/sheepfling/shm-ring-lab/actions/runs/52608119939/job/162793602999)
+  at `460b92e` assembled `shuttle-release-candidate`. All four file hashes
+  matched after download. See the [manifest](docs/rehearsals/460b92e.sha256).
 
 ### M6.2 · Python distribution
 
-- [ ] Build a source distribution and platform wheels, verify metadata,
+- [x] Build a source distribution and platform wheels, verify metadata,
   typing, license and checksums, and test installs outside the checkout.
+  CPython 3.12–3.15 passed on Windows x64, Linux x86-64 and Intel macOS.
 - [ ] Configure trusted publishing, rehearse installation from TestPyPI,
   then publish the verified alpha to PyPI after approval.
 
@@ -188,7 +193,6 @@ cases in the downstream Chorda IPC plan. This experiment covers one workload.
   for each supported toolchain. Test consumers against extracted archives.
 
 ### M6.4 · Reliability
-
 
 Run seeded long-duration load, startup races, malformed frames, allocation
 limits, repeated restart and peer termination during publication and drain.
@@ -210,5 +214,8 @@ the exact candidate artifacts before tagging a release.
 
 - [ ] Repeat Campus against the exact release wheels on Windows, Linux and
   Intel macOS, with hashes and retained results. Track Apple Silicon separately.
+  Windows 11 and Linux under WSL passed all four Campus tests using the
+  exact rehearsal wheels from `460b92e`. Repeat on the final artifacts,
+  including Intel macOS, before publishing.
 - [ ] Verify mixed-build rejection and document the shared-memory compatibility
   policy before recommending independent peer upgrades.

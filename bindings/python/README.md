@@ -7,12 +7,13 @@ dependencies. The standalone C++ project still builds without Python.
 
 ## Install a wheel
 
-Use standard GIL-enabled CPython 3.12 or newer. Download and extract the
+The first public alpha is planned as `v0.0.1a0` (Python `0.0.1a0`).
+Use standard GIL-enabled CPython 3.12 or newer. Download and extract into `./dist/local` the
 matching artifact from the repository's **Python wheels** GitHub Actions run.
 Point pip at the directory containing the extracted wheel.
 
 ```sh
-python -m pip install --no-index --find-links ./dist shuttle-ipc==0.1.1
+python -m pip install --no-index --find-links ./dist/local shuttle-ipc==0.0.1a0
 ```
 
 The CI matrix builds one `cp312-abi3` wheel per target and tests that same
@@ -115,17 +116,19 @@ with Session.open("orders_001") as reader:
 ## Build and verify from a checkout
 
 With Python 3.12+, pip, a C++20 toolchain and CMake 3.26+, run these commands
-from the repository root. Use an empty `dist/` directory for the build.
+from the repository root. Use an empty output directory for the build.
 
 ```sh
-python scripts/build_wheel.py
-python scripts/check_wheel.py
+python -m pip install -r tools/requirements.txt
+python -m tools.release build --output dist/local
+python -m tools.release test --output dist/local
+python -m tools.release verify --output dist/local
 ```
 
-The first script builds a wheel and an independent C++ peer against a
-temporary installation of the CMake package. The second installs the wheel
+The build creates a source archive, a wheel built from it and a C++ peer
+linked to a temporary CMake installation. The test installs the wheel
 offline in a clean virtual environment, runs Python in isolated mode, and
-checks all four Python/C++ process pairs. Pass additional interpreter paths
+checks nine Python/C++ and notification combinations. Pass additional interpreter paths
 as positional arguments to test multiple versions. The Linux workflow uses
 a manylinux container and auditwheel for portable artifacts. A plain local
 Linux build targets the host.

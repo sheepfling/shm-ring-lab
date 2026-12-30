@@ -1,5 +1,7 @@
 @PACKAGE_INIT@
 
+set(Shuttle_FULL_VERSION "@SHUTTLE_FULL_VERSION@")
+
 include(CMakeFindDependencyMacro)
 find_dependency(Threads)
 include("${CMAKE_CURRENT_LIST_DIR}/ShuttleTargets.cmake")

@@ -1,19 +1,30 @@
 [build-system]
-requires = ["scikit-build-core>=0.11,<2", "nanobind>=2.9,<4"]
+requires = ["scikit-build-core>=1.0,<2", "nanobind>=2.9,<4"]
 build-backend = "scikit_build_core.build"
 
 [project]
 name = "shuttle-ipc"
-version = "0.1.1"
+version = "0.0.1a0"
 description = "Bounded, single-producer single-consumer shared-memory IPC for local processes"
 readme = "bindings/python/README.md"
 requires-python = ">=3.12"
 license = "MIT"
 license-files = ["LICENSE"]
 
+[project.urls]
+Repository = "https://github.com/sheepfling/shm-ring-lab"
+Issues = "https://github.com/sheepfling/shm-ring-lab/issues"
+
 [tool.scikit-build]
 cmake.source-dir = "bindings/python"
 cmake.version = ">=3.26"
 wheel.packages = ["bindings/python/shuttle_ipc"]
 wheel.py-api = "cp312"
-sdist.include = ["bindings/python/**", "include/**", "src/**", "CMakeLists.txt"]
+sdist.inclusion-mode = "explicit"
+sdist.include = [
+  "pyproject.toml", "LICENSE", "CMakeLists.txt", "cmake/*.cmake.in",
+  "include/**/*.hpp", "src/**/*.cpp", "src/**/*.hpp",
+  "bindings/python/CMakeLists.txt", "bindings/python/README.md", "bindings/python/module.cpp",
+  "bindings/python/shuttle_ipc/*.py", "bindings/python/shuttle_ipc/*.pyi",
+  "bindings/python/shuttle_ipc/py.typed",
+]
