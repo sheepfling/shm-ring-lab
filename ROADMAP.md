@@ -5,7 +5,7 @@ The first release should let separately installed C++ and Python programs
 exchange bounded binary messages on one machine. Each direction has one
 writer and one reader. The lab stays runnable as a set of examples and tests.
 
-**Next milestone — M3, native Python bindings.** Start with the
+**Current milestone — M3, native Python bindings.** Start with the
 [installation guide](README.md#use-the-c-library) or the
 [standalone consumer](tests/consumer). The package version is 0.1.1.
 Release tags and published binaries are separate steps.
@@ -68,9 +68,15 @@ data ring is full. Distinguish graceful drain, timeout and terminal failure.
 
 ## M3 · Bind Python to the native implementation
 
-Provide an optional Python package and wheels. Wrap the C++ implementation,
-release the GIL during waits and document buffer ownership. Keep the pure
-Python and Java teaching examples independent.
+The optional [shuttle-ipc package](bindings/python/README.md) wraps the
+native C++ implementation. Waits release the GIL. The Python and Java
+teaching examples remain independent.
+
+- [x] Expose sessions, duplex endpoints, flow control, polling and statistics.
+- [x] Build stable-ABI wheels and test clean installs with a separately
+  installed C++ peer in the [wheel workflow](.github/workflows/wheels.yml).
+- [x] Require the same process suite on CPython 3.12 through 3.15 before
+  uploading each Windows, Linux, macOS Intel and macOS Apple Silicon artifact.
 
 **Acceptance.** From clean installs, test Python to Python, C++ to C++ and
 both mixed directions across real process boundaries. Include empty and

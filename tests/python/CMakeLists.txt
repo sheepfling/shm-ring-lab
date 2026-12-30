@@ -1,0 +1,6 @@
+cmake_minimum_required(VERSION 3.20)
+project(shuttle_interop LANGUAGES CXX)
+find_package(Shuttle 0.1.1 EXACT CONFIG REQUIRED)
+add_executable(shuttle_peer peer.cpp)
+target_link_libraries(shuttle_peer PRIVATE Shuttle::shuttle)
+install(TARGETS shuttle_peer RUNTIME DESTINATION bin)
