@@ -533,6 +533,176 @@ ReceiveResult Session::receive(std::chrono::milliseconds timeout) {
     return result;
 }
 
+namespace {
+
+Session::FramePeek peek_from(Status status, std::size_t size = 0) {
+    return Session::FramePeek{status, size};
+}
+
+} // namespace
+
+// Shared wait/inspect path. consume copies into dest and advances the ring.
+// dest may be empty only when consume is false or the payload is empty.
+Session::FramePeek Session::receive_view(std::chrono::milliseconds timeout,
+                                         std::size_t max_bytes, std::span<std::byte> dest, bool consume,
+                                         bool map_empty_to_timeout) {
+    if (!impl_) return peek_from(Status::invalid_argument);
+    auto* impl = impl_.get();
+    const auto deadline = deadline_from(timeout);
+    QueueWait wait{deadline, impl->wait, impl->wait_calls};
+    for (;;) {
+        const auto lock_result = lock_until(impl->mapping, deadline, timeout <= std::chrono::milliseconds::zero());
+        if (lock_result == detail::platform::LockResult::timeout) return peek_from(Status::timeout);
+        if (lock_result == detail::platform::LockResult::failed) return peek_from(Status::peer_failed);
+        Guard guard(impl->mapping);
+        auto& header = *impl->header;
+        if (lock_result == detail::platform::LockResult::abandoned) {
+            fail(impl->mapping, header);
+            return peek_from(Status::peer_failed);
+        }
+        const auto state = validate_locked_state(impl->mapping, header, impl->configured_options);
+        if (state != Status::ok) return peek_from(state);
+        const auto current_pid = detail::platform::process_id();
+        if (header.reader_pid == 0) header.reader_pid = current_pid;
+        if (header.reader_pid != current_pid) return peek_from(Status::role_in_use);
+
+        if (header.count != 0) {
+            std::span<const std::uint8_t> payload;
+            const auto status = impl->frame_at(header.read_index, payload);
+            if (status != Status::ok) return peek_from(status);
+            if (payload.size() > max_bytes) return peek_from(Status::budget_too_small);
+            if (!consume) return peek_from(Status::ok, payload.size());
+            if (payload.size() > dest.size()) return peek_from(Status::budget_too_small);
+            if (!payload.empty()) {
+                std::memcpy(dest.data(), payload.data(), payload.size());
+            }
+            header.read_index = (header.read_index + 1U) % header.capacity;
+            --header.count;
+            wake(impl->mapping, header);
+            return peek_from(Status::ok, payload.size());
+        }
+        if (header.writer_closed != 0) return peek_from(Status::closed);
+        if (timeout <= std::chrono::milliseconds::zero()) {
+            return peek_from(map_empty_to_timeout ? Status::timeout : Status::empty);
+        }
+
+        const auto retry = wait.retry(guard, header, Waiter::reader);
+        if (retry != Status::ok) return peek_from(retry);
+    }
+}
+
+Session::FramePeek Session::inspect_receive(std::chrono::milliseconds timeout) {
+    return receive_view(timeout, SIZE_MAX, {}, false, true);
+}
+
+Session::FramePeek Session::try_inspect_receive(std::size_t max_bytes) {
+    auto peek = receive_view(std::chrono::milliseconds::zero(), max_bytes, {}, false, false);
+    if (peek.status == Status::timeout) peek.status = Status::would_block;
+    return peek;
+}
+
+Status Session::copy_receive(std::span<std::byte> dest, std::size_t& copied,
+                             std::chrono::milliseconds timeout, std::size_t max_bytes) {
+    copied = 0;
+    const auto result = receive_view(timeout, max_bytes, dest, true, true);
+    if (result.status == Status::ok) copied = result.size;
+    return result.status;
+}
+
+Status Session::try_copy_receive(std::span<std::byte> dest, std::size_t& copied, std::size_t max_bytes) {
+    copied = 0;
+    auto result = receive_view(std::chrono::milliseconds::zero(), max_bytes, dest, true, false);
+    if (result.status == Status::timeout) result.status = Status::would_block;
+    if (result.status == Status::ok) copied = result.size;
+    return result.status;
+}
+
+Status Session::try_receive_alloc(std::size_t max_bytes, ReceiveAlloc alloc, void* context,
+                                  std::size_t& copied) {
+    copied = 0;
+    if (!impl_ || alloc == nullptr) return Status::invalid_argument;
+    Guard guard;
+    const auto state = impl_->try_lock(guard);
+    if (state != Status::ok) return state;
+    auto& header = *impl_->header;
+    const auto pid = detail::platform::process_id();
+    if (header.reader_pid == 0) header.reader_pid = pid;
+    if (header.reader_pid != pid) return Status::role_in_use;
+    if (header.count == 0) return header.writer_closed ? Status::closed : Status::empty;
+
+    std::span<const std::uint8_t> payload;
+    const auto status = impl_->frame_at(header.read_index, payload);
+    if (status != Status::ok) return status;
+    if (payload.size() > max_bytes) return Status::budget_too_small;
+    auto* dest = alloc(context, payload.size());
+    if (dest == nullptr && payload.size() != 0) return Status::invalid_argument;
+    if (!payload.empty()) std::memcpy(dest, payload.data(), payload.size());
+    header.read_index = (header.read_index + 1U) % header.capacity;
+    --header.count;
+    wake(impl_->mapping, header);
+    copied = payload.size();
+    return Status::ok;
+}
+
+Status Session::receive_alloc(std::chrono::milliseconds timeout, ReceiveAlloc alloc, void* context,
+                              std::size_t& copied) {
+    auto status = try_receive_alloc(SIZE_MAX, alloc, context, copied);
+    if (timeout <= std::chrono::milliseconds::zero()) {
+        return status == Status::empty ? Status::timeout : status;
+    }
+    if (status != Status::would_block && status != Status::empty) return status;
+
+    const auto deadline = deadline_from(timeout);
+    for (;;) {
+        status = try_receive_alloc(SIZE_MAX, alloc, context, copied);
+        if (status != Status::would_block && status != Status::empty) return status;
+        if (Clock::now() >= deadline) return Status::timeout;
+        const auto inspected = inspect_receive(remaining_until(deadline));
+        if (inspected.status != Status::ok) return inspected.status;
+    }
+}
+
+Status Session::poll_alloc(std::size_t max_frames, std::size_t max_bytes, ReceiveAlloc alloc,
+                           void* context, std::size_t& frames, std::size_t& payload_bytes) {
+    frames = 0;
+    payload_bytes = 0;
+    if (!impl_ || max_frames == 0 || alloc == nullptr) return Status::invalid_argument;
+    Guard guard;
+    const auto state = impl_->try_lock(guard);
+    if (state != Status::ok) return state;
+    auto& header = *impl_->header;
+    const auto pid = detail::platform::process_id();
+    if (header.reader_pid == 0) header.reader_pid = pid;
+    if (header.reader_pid != pid) return Status::role_in_use;
+    if (header.count == 0) return header.writer_closed ? Status::closed : Status::empty;
+
+    const auto limit = std::min<std::size_t>(max_frames, header.count);
+    auto index = header.read_index;
+    std::size_t taken = 0;
+    std::size_t bytes = 0;
+    for (std::size_t i = 0; i < limit; ++i) {
+        std::span<const std::uint8_t> payload;
+        const auto status = impl_->frame_at(index, payload);
+        if (status != Status::ok) return status;
+        if (payload.size() > max_bytes - bytes) {
+            if (i == 0) return Status::budget_too_small;
+            break;
+        }
+        auto* dest = alloc(context, payload.size());
+        if (dest == nullptr && payload.size() != 0) return Status::invalid_argument;
+        if (!payload.empty()) std::memcpy(dest, payload.data(), payload.size());
+        bytes += payload.size();
+        ++taken;
+        index = (index + 1U) % header.capacity;
+    }
+    header.read_index = index;
+    header.count -= static_cast<std::uint32_t>(taken);
+    wake(impl_->mapping, header);
+    frames = taken;
+    payload_bytes = bytes;
+    return Status::ok;
+}
+
 ReceiveResult Session::receive_impl(std::chrono::milliseconds timeout, std::size_t max_bytes) {
     if (!impl_) return {Status::invalid_argument, {}};
     const auto deadline = deadline_from(timeout);
@@ -575,6 +745,71 @@ ReceiveResult Session::receive_impl(std::chrono::milliseconds timeout, std::size
         const auto retry = wait.retry(guard, header, Waiter::reader);
         if (retry != Status::ok) return {retry, {}};
     }
+}
+
+Session::PollPeek Session::inspect_poll(std::size_t max_frames, std::size_t max_bytes) {
+    if (!impl_ || max_frames == 0) return {Status::invalid_argument, {}};
+    Guard guard;
+    const auto state = impl_->try_lock(guard);
+    if (state != Status::ok) return {state, {}};
+    auto& header = *impl_->header;
+    const auto pid = detail::platform::process_id();
+    if (header.reader_pid == 0) header.reader_pid = pid;
+    if (header.reader_pid != pid) return {Status::role_in_use, {}};
+    if (header.count == 0) return {header.writer_closed ? Status::closed : Status::empty, {}};
+
+    PollPeek batch{Status::ok, {}};
+    const auto limit = std::min<std::size_t>(max_frames, header.count);
+    batch.sizes.reserve(limit);
+    auto index = header.read_index;
+    for (std::size_t i = 0; i < limit; ++i) {
+        std::span<const std::uint8_t> payload;
+        const auto status = impl_->frame_at(index, payload);
+        if (status != Status::ok) return {status, {}};
+        if (payload.size() > max_bytes - batch.payload_bytes) {
+            if (i == 0) return {Status::budget_too_small, {}};
+            break;
+        }
+        batch.sizes.push_back(payload.size());
+        batch.payload_bytes += payload.size();
+        index = (index + 1U) % header.capacity;
+    }
+    return batch;
+}
+
+Status Session::copy_poll(std::span<std::span<std::byte>> dests,
+                          std::size_t max_frames, std::size_t max_bytes) {
+    if (!impl_ || max_frames == 0) return Status::invalid_argument;
+    Guard guard;
+    const auto state = impl_->try_lock(guard);
+    if (state != Status::ok) return state;
+    auto& header = *impl_->header;
+    const auto pid = detail::platform::process_id();
+    if (header.reader_pid == 0) header.reader_pid = pid;
+    if (header.reader_pid != pid) return Status::role_in_use;
+    if (header.count == 0) return header.writer_closed ? Status::closed : Status::empty;
+    if (dests.empty() || dests.size() > max_frames || dests.size() > header.count) {
+        return Status::invalid_argument;
+    }
+
+    std::size_t payload_bytes = 0;
+    auto index = header.read_index;
+    for (std::size_t i = 0; i < dests.size(); ++i) {
+        std::span<const std::uint8_t> payload;
+        const auto status = impl_->frame_at(index, payload);
+        if (status != Status::ok) return status;
+        if (payload.size() > max_bytes - payload_bytes) return Status::budget_too_small;
+        if (payload.size() > dests[i].size()) return Status::budget_too_small;
+        if (!payload.empty()) {
+            std::memcpy(dests[i].data(), payload.data(), payload.size());
+        }
+        payload_bytes += payload.size();
+        index = (index + 1U) % header.capacity;
+    }
+    header.read_index = index;
+    header.count -= static_cast<std::uint32_t>(dests.size());
+    wake(impl_->mapping, header);
+    return Status::ok;
 }
 
 PollResult Session::poll(std::size_t max_frames, std::size_t max_bytes) {

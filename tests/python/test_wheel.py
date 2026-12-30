@@ -186,6 +186,18 @@ class WheelTests(unittest.TestCase):
         with Session.create(name):
             self.assertIsNotNone(traceback)
 
+    def _wait_until_busy(self, session, timeout=2):
+        deadline = time.monotonic() + timeout
+        while time.monotonic() < deadline:
+            try:
+                session.try_stats()
+            except RuntimeError as error:
+                if str(error) == "session is busy":
+                    return
+                raise
+            time.sleep(0.001)
+        self.fail("session did not become busy")
+
     def test_wait_releases_gil(self):
         name, tx = self.create()
         results = []
@@ -194,16 +206,87 @@ class WheelTests(unittest.TestCase):
             thread.start()
             try:
                 # Another thread can run Python while receive is inside the OS wait.
-                deadline = time.monotonic() + 2
-                while not rx._lock.locked() and time.monotonic() < deadline:
-                    time.sleep(0.001)
-                self.assertTrue(rx._lock.locked())
-                with self.assertRaisesRegex(RuntimeError, "busy"):
+                self._wait_until_busy(rx)
+                with self.assertRaisesRegex(RuntimeError, "^session is busy$"):
                     rx.close()
                 self.assertEqual(tx.send(b"wake"), Status.OK)
             finally:
                 thread.join(5)
             self.assertEqual(results, [(Status.OK, b"wake")])
+
+    def test_closed_and_busy_from_threads(self):
+        name, tx = self.create()
+        rx = Session.open(name)
+        self.addCleanup(rx.close)
+        started = threading.Event()
+        finished = []
+
+        def blocked():
+            started.set()
+            finished.append(rx.receive(3000))
+
+        thread = threading.Thread(target=blocked)
+        thread.start()
+        self.assertTrue(started.wait(2))
+        self._wait_until_busy(rx)
+        errors = []
+
+        def collide(action):
+            try:
+                action()
+            except RuntimeError as error:
+                errors.append(str(error))
+
+        workers = [
+            threading.Thread(target=collide, args=(rx.close,)),
+            threading.Thread(target=collide, args=(lambda: rx.receive(0),)),
+            threading.Thread(target=collide, args=(rx.try_stats,)),
+        ]
+        for worker in workers:
+            worker.start()
+        for worker in workers:
+            worker.join(2)
+        self.assertEqual(errors, ["session is busy"] * 3)
+        self.assertEqual(tx.send(b"wake"), Status.OK)
+        thread.join(5)
+        self.assertEqual(finished, [(Status.OK, b"wake")])
+        rx.close()
+        rx.close()
+        with self.assertRaisesRegex(RuntimeError, "^session is closed$"):
+            rx.receive()
+        with self.assertRaisesRegex(RuntimeError, "^session is closed$"):
+            rx.send(b"x")
+        with self.assertRaisesRegex(RuntimeError, "^session is closed$"):
+            rx.poll(1, 1)
+
+    def test_empty_and_maximum_payloads(self):
+        name, tx = self.create(capacity=2, size=1 << 20)
+        with Session.open(name) as rx:
+            self.assertEqual(tx.send(b""), Status.OK)
+            self.assertEqual(rx.receive(), (Status.OK, b""))
+            self.assertEqual(tx.try_send(b""), Status.OK)
+            self.assertEqual(rx.try_receive(), (Status.OK, b""))
+            self.assertEqual(tx.send(b""), Status.OK)
+            self.assertEqual(rx.poll(1, 0), (Status.OK, (b"",), 0))
+            payload = bytes(range(256)) * 4096
+            self.assertEqual(len(payload), 1 << 20)
+            self.assertEqual(tx.send(payload), Status.OK)
+            self.assertEqual(rx.receive(), (Status.OK, payload))
+            self.assertEqual(tx.try_send(payload), Status.OK)
+            self.assertEqual(rx.try_receive(), (Status.OK, payload))
+            self.assertEqual(tx.send(payload), Status.OK)
+            self.assertEqual(rx.poll(1, 1 << 20), (Status.OK, (payload,), 1 << 20))
+
+    def test_budget_too_small_leaves_message(self):
+        name, tx = self.create(capacity=2, size=16)
+        with Session.open(name) as rx:
+            self.assertEqual(tx.send(b"abcdef"), Status.OK)
+            self.assertEqual(rx.try_receive(3), (Status.BUDGET_TOO_SMALL, None))
+            self.assertEqual(rx.try_stats().queued_frames, 1)
+            self.assertEqual(rx.receive(), (Status.OK, b"abcdef"))
+            self.assertEqual(tx.send(b"abcdef"), Status.OK)
+            self.assertEqual(rx.poll(1, 3).status, Status.BUDGET_TOO_SMALL)
+            self.assertEqual(rx.try_receive(), (Status.OK, b"abcdef"))
 
 
 if __name__ == "__main__":

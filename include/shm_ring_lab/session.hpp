@@ -116,6 +116,43 @@ public:
     // of budget still admits a zero-length frame.
     [[nodiscard]] ReceiveResult try_receive(std::size_t max_bytes = SIZE_MAX);
 
+    // Binding helpers. inspect_* report the next payload size without
+    // consuming the frame. copy_* write into caller storage under the ring
+    // lock and consume only after every copy succeeds. receive(),
+    // try_receive() and poll() keep their existing Message allocations.
+    struct FramePeek {
+        Status status = Status::timeout;
+        std::size_t size = 0;
+    };
+    [[nodiscard]] FramePeek inspect_receive(std::chrono::milliseconds timeout);
+    [[nodiscard]] FramePeek try_inspect_receive(std::size_t max_bytes = SIZE_MAX);
+    // dest must be at least the payload size. copied is set only on ok.
+    [[nodiscard]] Status copy_receive(std::span<std::byte> dest, std::size_t& copied,
+                                      std::chrono::milliseconds timeout,
+                                      std::size_t max_bytes = SIZE_MAX);
+    [[nodiscard]] Status try_copy_receive(std::span<std::byte> dest, std::size_t& copied,
+                                          std::size_t max_bytes = SIZE_MAX);
+
+    struct PollPeek {
+        Status status = Status::empty;
+        std::vector<std::size_t> sizes;
+        std::size_t payload_bytes = 0;
+    };
+    [[nodiscard]] PollPeek inspect_poll(std::size_t max_frames, std::size_t max_bytes);
+    // dests must match the inspected prefix. A mismatch consumes nothing.
+    [[nodiscard]] Status copy_poll(std::span<std::span<std::byte>> dests,
+                                   std::size_t max_frames, std::size_t max_bytes);
+
+    // Allocate-under-lock helpers for bindings. alloc is invoked with the ring
+    // lock held after the payload size is known. A null return consumes nothing.
+    using ReceiveAlloc = std::byte* (*)(void* context, std::size_t size);
+    [[nodiscard]] Status receive_alloc(std::chrono::milliseconds timeout, ReceiveAlloc alloc,
+                                       void* context, std::size_t& copied);
+    [[nodiscard]] Status try_receive_alloc(std::size_t max_bytes, ReceiveAlloc alloc,
+                                           void* context, std::size_t& copied);
+    [[nodiscard]] Status poll_alloc(std::size_t max_frames, std::size_t max_bytes, ReceiveAlloc alloc,
+                                    void* context, std::size_t& frames, std::size_t& payload_bytes);
+
     // One lock attempt. Return the longest FIFO prefix within both bounds.
     // max_frames must be positive. A partial batch is ok, and the next frame
     // stays queued. An oversized first frame returns budget_too_small.
@@ -135,6 +172,8 @@ public:
 
 private:
     ReceiveResult receive_impl(std::chrono::milliseconds timeout, std::size_t max_bytes);
+    FramePeek receive_view(std::chrono::milliseconds timeout, std::size_t max_bytes,
+                           std::span<std::byte> dest, bool consume, bool map_empty_to_timeout);
     struct Impl;
     explicit Session(std::unique_ptr<Impl> impl) noexcept;
     std::unique_ptr<Impl> impl_;
