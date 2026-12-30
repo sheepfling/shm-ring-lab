@@ -68,6 +68,12 @@ class WheelTests(unittest.TestCase):
         self.addCleanup(ring.close)
         return name, ring
 
+    def test_installed_typing(self):
+        package = importlib.metadata.distribution("shuttle-ipc")
+        for name in ("py.typed", "_native.pyi"):
+            self.assertTrue(package.locate_file(f"shuttle_ipc/{name}").is_file(), name)
+        self.assertEqual(WaitOptions().notification, "native")
+
     def test_process_matrix(self):
         # Exercise both wake directions across independently configured peers.
         commands = {

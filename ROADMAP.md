@@ -5,10 +5,12 @@ The first release should let separately installed C++ and Python programs
 exchange bounded binary messages on one machine. Each direction has one
 writer and one reader. The lab stays runnable as a set of examples and tests.
 
-**Current milestone — M4, IPC benchmarks.** See the [measurements](benchmarks/README.md), the
+**Current milestone — M6.1 and M6.2, release tooling and Python distribution.**
+See the [measurements](benchmarks/README.md), the
 [installation guide](README.md#use-the-c-library) or the
 [standalone consumer](tests/consumer). The package version is 0.1.1.
-Release tags and published binaries are separate steps.
+The first public release target is **v0.2.0.a0** (Python version
+`0.2.0a0`). Native notifications with a 50 µs spin remain the default.
 
 ## M1 · Package the C++ library
 
@@ -108,6 +110,39 @@ whether to change the current copying, synchronization or polling strategy.
 
 ## M5 · First downstream integration — Ophiuchus
 
+**First local trial passed.** Ophiuchus branch `codex/shuttle-m5` at
+`ba3faa0` contains the optional adapter and `docs/Shuttle-Campus-Trial.md`.
+Shuttle provides the installed wheel, including type declarations for the
+native extension. Native notifications with a 50 µs spin remain the default.
+
+From that Ophiuchus checkout with the wheel installed, run
+
+```sh
+python -B tools/distributed_organs/run_shuttle_lab.py
+python -B -m unittest discover -s tools/distributed_organs -p "test_campus_shuttle.py" -v
+```
+
+Windows 11 x64 and Linux x86-64 under WSL matched all eleven outcome
+fields from the unmodified POSIX socket exchange at Ophiuchus `c39ce66`.
+Only the transport label differed. Both runs used the native implementation
+at Shuttle `6c7a062`. Windows used the new typed wheel on CPython 3.12.
+Linux used the M4 CI wheel on CPython 3.14. Tests covered foreign session
+tokens, trailing bytes, control progress with a full data ring, bounded
+send timeout and unresolved work after abrupt peer exit.
+
+**M5 verified on all three x64 platforms.** On 2026-12-29, downstream
+commit `ad677ea` built and installed Shuttle `4fc1e6c` on hosted Windows,
+Linux and Intel macOS with CPython 3.12. Each passed the control and data
+lane tests, failure cases and comparison against the same saved socket
+reference. POSIX also ran the live socket comparison. Downstream Actions
+runs 52606862011 and 52606986179 retain the per-platform results.
+[Shuttle C++ tests](https://github.com/sheepfling/shm-ring-lab/actions/runs/52606727214)
+and [x64 wheel checks](https://github.com/sheepfling/shm-ring-lab/actions/runs/52606727117)
+passed separately. This covers one trusted workload. The release wheels
+will be checked again under M6.6.
+
+### Trial requirements
+
 Exercise the existing two-process Campus experiment through an optional
 Chorda adapter maintained downstream. Shuttle builds, tests and installs
 without Ophiuchus. Keep Chorda framing, session binding, sequencing, model
@@ -133,6 +168,28 @@ cases in the downstream Chorda IPC plan. This experiment covers one workload.
 
 ## M6 · Harden and release
 
+### M6.1 · Release tooling
+
+- [ ] Use a single version source for Python and the numeric CMake version.
+- [ ] Package maintainer commands under `python -m tools.release`. Share
+  utilities for environment checks, builds, tests, validation and checksums.
+- [ ] Exercise a clean release rehearsal in CI without tagging or publishing.
+
+### M6.2 · Python distribution
+
+- [ ] Build a source distribution and platform wheels, verify metadata,
+  typing, license and checksums, and test installs outside the checkout.
+- [ ] Configure trusted publishing, rehearse installation from TestPyPI,
+  then publish the verified alpha to PyPI after approval.
+
+### M6.3 · C++ distribution
+
+- [ ] Package relocatable headers, libraries, license and CMake configuration
+  for each supported toolchain. Test consumers against extracted archives.
+
+### M6.4 · Reliability
+
+
 Run seeded long-duration load, startup races, malformed frames, allocation
 limits, repeated restart and peer termination during publication and drain.
 Test the Windows abandoned mutex and POSIX lost semaphore cases separately.
@@ -143,3 +200,15 @@ known. Keep every failure test under an external deadline.
 known limitations, reproducible commands, retained failure evidence, package
 checksums and release notes. Re-run clean install and consumer tests against
 the exact candidate artifacts before tagging a release.
+
+### M6.5 · Developer experience
+
+- [ ] Publish quickstarts, compatibility and upgrade guidance, troubleshooting
+  and an installed diagnostic command that exercises two processes.
+
+### M6.6 · Downstream qualification
+
+- [ ] Repeat Campus against the exact release wheels on Windows, Linux and
+  Intel macOS, with hashes and retained results. Track Apple Silicon separately.
+- [ ] Verify mixed-build rejection and document the shared-memory compatibility
+  policy before recommending independent peer upgrades.
