@@ -36,10 +36,20 @@ CASES = (
     ("control", 64, 500, 1),
     ("idle", 64, 1, 1),
 )
+# All six configurations copy through the same shared-memory ring. The
+# original "pipe" transport sends payloads through multiprocessing.Pipe.
+WAIT_POLICIES = {
+    f"{backend}-{spin}": WaitOptions(spin_us=spin, notification=backend)
+    for backend in ("native", "pipe", "poll") for spin in (0, 50)
+}
+WAIT_CASES = CASES + (("paced", 64, 128, 1),)
+ECHOES = ("ping", "control", "paced")
+
 # Spawned workers inherit the same settings as the parent. The spin-only
 # control still uses try operations and never enters a deadline wait.
 WAIT = WaitOptions(spin_us=int(os.getenv("BENCH_SPIN_US") or WaitOptions().spin_us),
-                   poll_interval_us=int(os.getenv("BENCH_POLL_INTERVAL_US") or 0))
+                   poll_interval_us=int(os.getenv("BENCH_POLL_INTERVAL_US") or 0),
+                   notification=os.getenv("BENCH_NOTIFICATION") or "auto")
 CTX = mp.get_context("spawn")
 clock = time.perf_counter_ns
 
@@ -90,7 +100,7 @@ def remove(name):
         raise RuntimeError(f"cleanup failed for {name}")
 
 
-def channel(kind, endpoint, size, stack):
+def channel(kind, endpoint, size, stack, handles=None):
     # Size is fixed by the case. Byte streams need a token for an empty event.
     if kind == "socket":
         sock = stack.enter_context(endpoint)
@@ -118,7 +128,10 @@ def channel(kind, endpoint, size, stack):
         send = stack.enter_context(tx).send_bytes
         read = stack.enter_context(rx).recv_bytes
     else:
-        tx, rx = (stack.enter_context(Session.open(name, wait=WAIT)) for name in endpoint)
+        policy = WAIT_POLICIES.get(kind, WAIT)
+        tx, rx = (stack.enter_context(Session.open(name, wait=policy)) for name in endpoint)
+        if handles is not None:
+            handles.extend((tx, rx))
         if tx.claim_writer() != Status.OK or rx.claim_reader() != Status.OK:
             raise RuntimeError("ring claim failed")
         spin = kind == "shuttle-spin"
@@ -200,9 +213,11 @@ def exchange(mode, side, io, frames, credits, barrier, measured):
     barrier.wait()
     cpu_start = time.process_time_ns()
     start = clock()
-    if mode in ("ping", "control"):
+    if mode in ECHOES:
         for data in frames:
             if side == 0:
+                if mode == "paced":
+                    time.sleep(0.002)  # Outside the RTT, to let the responder park.
                 tick = clock()
                 send(data)
                 check(read(), data)
@@ -232,11 +247,26 @@ def exchange(mode, side, io, frames, credits, barrier, measured):
     return dict(start=start, stop=stop, cpu_ns=cpu, stalls=stalls, rtt_ns=samples)
 
 
+def wait_count(handles):
+    # Take per-handle snapshots outside the timed exchange. Another process
+    # may be finishing its warmup or reading its own counters.
+    limit = time.monotonic() + 5
+    total = 0
+    for handle in handles:
+        while (stats := handle.try_stats()).status != Status.OK:
+            if stats.status != Status.WOULD_BLOCK or time.monotonic() >= limit:
+                raise RuntimeError(f"cannot read queue stats: {stats.status}")
+            time.sleep(0)
+        total += stats.wait_calls
+    return total
+
+
 def worker(side, kind, case, endpoint, extra, credits, barrier, ready, result):
     try:
         mode, size, count, window = case
         with contextlib.ExitStack() as stack:
-            io = channel(kind, endpoint, size, stack)
+            handles = [] if kind in WAIT_POLICIES else None
+            io = channel(kind, endpoint, size, stack, handles)
             # Precompute identical, ordered, full-size reference messages in each process.
             tail = bytes([0xa5]) * max(0, size - 4)
             frames = [i.to_bytes(4, "big") + tail if size else b"" for i in range(count)]
@@ -251,8 +281,12 @@ def worker(side, kind, case, endpoint, extra, credits, barrier, ready, result):
             ready.wait()
             warmup = min(64, count)
             exchange(mode, side, io, frames[:warmup], credits, barrier, False)
+            if handles:
+                baseline = wait_count(handles)
             metrics = exchange(mode, side, io, frames, credits, barrier, True)
             ready.wait()
+            if handles:
+                metrics["wait_calls"] = wait_count(handles) - baseline
             if extra is not None and side == 1:
                 for i in range(4):
                     check(get(), bytes([i]) * 64)
@@ -309,12 +343,15 @@ def trial(kind, case):
 
     elapsed = max(p["stop"] for p in peers) - min(p["start"] for p in peers)
     cpu = sum(p["cpu_ns"] for p in peers)
-    delivered = count * (2 if mode in ("ping", "control", "duplex") else 1)
-    return dict(transport=kind, mode=mode, size=size, count=count, warmup=min(64, count),
+    delivered = count * (2 if mode in ECHOES or mode == "duplex" else 1)
+    row = dict(transport=kind, mode=mode, size=size, count=count, warmup=min(64, count),
                 window=window, elapsed_ns=elapsed, total_ns=clock() - start, delivered=delivered,
                 messages_s=delivered * 1e9 / elapsed, mib_s=delivered * size * 1e9 / elapsed / 2**20,
                 cpu_pct=cpu * 100 / elapsed, peak_kib=max(p["peak_kib"] for p in peers),
                 credit_stalls=sum(p["stalls"] for p in peers), peers=peers)
+    if kind in WAIT_POLICIES:
+        row["wait_calls"] = sum(p["wait_calls"] for p in peers)
+    return row
 
 
 def summarize(rows):
@@ -327,7 +364,9 @@ def summarize(rows):
         item = dict(mode=mode, size=size, transport=kind, trials=len(group))
         for key in ("messages_s", "mib_s", "cpu_pct", "peak_kib", "credit_stalls"):
             item[key] = statistics.median(row[key] for row in group)
-        if mode in ("ping", "control"):
+        if "wait_calls" in group[0]:
+            item["wait_calls"] = statistics.median(row["wait_calls"] for row in group)
+        if mode in ECHOES:
             for p in (50, 95, 99):
                 item[f"p{p}_us"] = statistics.median(
                     sorted(row["peers"][0]["rtt_ns"])[math.ceil(row["count"] * p / 100) - 1]
@@ -341,6 +380,8 @@ def main():
     parser.add_argument("--out", type=Path, required=True)
     parser.add_argument("--trials", type=int, default=5)
     parser.add_argument("--smoke", action="store_true")
+    parser.add_argument("--wait-matrix", action="store_true",
+                        help="compare native, pipe and 1 ms polling with 0 and 50 us spin")
     args = parser.parse_args()
     if not args.smoke and args.trials < 5:
         parser.error("at least five trials required")
@@ -353,20 +394,29 @@ def main():
         cpu = subprocess.check_output(["sysctl", "-n", "machdep.cpu.brand_string"], text=True).strip()
     metadata = dict(platform=platform.platform(), cpu=cpu, machine=platform.machine(),
                     logical_cpus=os.cpu_count(), python=sys.version, version=importlib.metadata.version("shuttle-ipc"),
-                    spin_us=WAIT.spin_us, poll_interval_us=WAIT.poll_interval_us,
                     revision=os.getenv("GITHUB_SHA"), source=os.getenv("BENCH_SOURCE"),
                     socket_family="AF_INET" if sys.platform == "win32" else "AF_UNIX",
                     trials=1 if args.smoke else args.trials, seed=4104, smoke=args.smoke)
+    if args.wait_matrix:
+        cases, transports = WAIT_CASES, tuple(WAIT_POLICIES)
+        metadata["wait_policies"] = {
+            name: dict(notification=w.notification, spin_us=w.spin_us, poll_interval_us=w.poll_interval_us)
+            for name, w in WAIT_POLICIES.items()
+        }
+    else:
+        cases, transports = CASES, TRANSPORTS
+        metadata.update(notification=WAIT.notification, spin_us=WAIT.spin_us,
+                        poll_interval_us=WAIT.poll_interval_us)
     (args.out / "host.json").write_text(json.dumps(metadata, indent=2))
     print(metadata, flush=True)
     rng = random.Random(metadata["seed"])
     rows = []
     with (args.out / "trials.jsonl").open("w") as log:
         for rep in range(1 if args.smoke else args.trials):
-            order = list(CASES)
+            order = list(cases)
             rng.shuffle(order)
             for mode, size, count, window in order:
-                kinds = list(TRANSPORTS)
+                kinds = list(transports)
                 rng.shuffle(kinds)
                 for kind in kinds:
                     print(rep, mode, size, kind, flush=True)

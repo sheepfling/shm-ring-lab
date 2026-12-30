@@ -229,6 +229,9 @@ See the [two-process measurements](benchmarks/README.md) for Python on Linux,
 Windows and Intel macOS. Compare 64-byte round trips, streaming up to 1 MiB,
 duplex traffic, backpressure and idle CPU against local sockets and pipes.
 The [before and after comparison](benchmarks/waits.md) measures the default
-50 microsecond spin followed by OS notifications. Tune the spin budget per
+50 microsecond spin followed by OS notifications. The [notification
+comparison](benchmarks/notifications.md) tests native wakes, one-byte
+pipe signals and timed polling with zero or 50 microseconds of spin.
+Choose the backend and spin budget per
 handle in [C++](docs/protocol-v1.md#configuring-deadline-waits) or
 [Python](bindings/python/README.md#tune-waits-per-handle).

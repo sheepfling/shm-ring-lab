@@ -1,6 +1,9 @@
 # Shuttle, sockets and pipes from Python
 
-**[See the paired before and after results for configurable waits](waits.md).**
+**[Compare native, pipe and polling waits at zero and 50 µs spin](notifications.md).**
+See also the [paired before and after measurements](waits.md).
+A pipe notification carries a wakeup byte. The pipe transport below carries
+the entire message.
 The original M4 measurements below used fixed polling.
 
 [Full measurements](results/2026-12-29/measurements.md) · [Raw trials and host details](results/2026-12-29) · [Actions run](https://github.com/sheepfling/shm-ring-lab/actions/runs/52587241741)
@@ -112,7 +115,9 @@ pass and the report rejects it. Full runs default to five trials. Increase
 `--trials` for longer experiments. Keep the build log and source commit with
 the output. Set `BENCH_SOURCE` to the commit hash to include it in host.json.
 The [Actions workflow](../.github/workflows/benchmarks.yml) sets this automatically
-and uploads each runner's log and data. No speed threshold gates the build.
+and uploads each runner's log and data. Select `original-comparison` for
+this transport comparison or `notifications` for all six wait policies.
+No speed threshold gates the build.
 
 Each run writes host.json, trials.jsonl and summary.json. The archived runs
 retain host.json and losslessly compressed trials.jsonl.gz, including the raw

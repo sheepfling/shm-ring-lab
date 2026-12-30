@@ -49,6 +49,7 @@ Mapping create(const std::string& canonical_name, std::size_t bytes) {
     const auto shm_name = shared_memory_name(canonical_name);
     const auto sem_name = semaphore_name(canonical_name);
     Mapping mapping;
+    mapping.name = canonical_name;
     const int fd = ::shm_open(shm_name.c_str(), O_CREAT | O_EXCL | O_RDWR, 0600);
     if (fd < 0) {
         throw std::runtime_error("shm_open(create) failed for session '" + canonical_name + "' (errno " + std::to_string(errno) + ")");
@@ -84,6 +85,7 @@ Mapping open(const std::string& canonical_name, std::size_t initial_bytes) {
     const auto shm_name = shared_memory_name(canonical_name);
     const auto sem_name = semaphore_name(canonical_name);
     Mapping mapping;
+    mapping.name = canonical_name;
     const int fd = ::shm_open(shm_name.c_str(), O_RDWR, 0600);
     if (fd < 0) {
         if (errno == ENOENT) throw NotReady("shared-memory name is not published yet");
@@ -128,6 +130,7 @@ bool ensure_mapped_size(Mapping& mapping, std::size_t required_bytes) noexcept {
 }
 
 void close(Mapping& mapping) noexcept {
+    mapping.pipes.reset();
     if (mapping.sync_handle != nullptr) {
         (void)::sem_close(static_cast<sem_t*>(mapping.sync_handle));
         mapping.sync_handle = nullptr;
@@ -144,7 +147,7 @@ void close(Mapping& mapping) noexcept {
 }
 
 bool remove(const std::string& canonical_name) noexcept {
-    bool okay = true;
+    bool okay = remove_pipes(canonical_name);
     if (::shm_unlink(shared_memory_name(canonical_name).c_str()) != 0 && errno != ENOENT) okay = false;
     if (::sem_unlink(semaphore_name(canonical_name).c_str()) != 0 && errno != ENOENT) okay = false;
     return okay;

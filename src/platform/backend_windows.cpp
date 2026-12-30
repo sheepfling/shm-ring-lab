@@ -64,6 +64,8 @@ Mapping create(const std::string& canonical_name, std::size_t bytes) {
         throw std::runtime_error("requested shared-memory region is outside the 64 MiB limit");
     }
     ::SetLastError(ERROR_SUCCESS);
+    Mapping mapping;
+    mapping.name = canonical_name;
     const auto object = ::CreateFileMappingW(INVALID_HANDLE_VALUE, nullptr, PAGE_READWRITE,
         static_cast<DWORD>((static_cast<std::uint64_t>(bytes) >> 32U) & 0xffffffffU),
         static_cast<DWORD>(static_cast<std::uint64_t>(bytes) & 0xffffffffU),
@@ -75,7 +77,6 @@ Mapping create(const std::string& canonical_name, std::size_t bytes) {
         ::CloseHandle(object);
         throw std::runtime_error("session name already exists");
     }
-    Mapping mapping;
     mapping.object_handle = as_integer(object);
     mapping.address = ::MapViewOfFile(object, FILE_MAP_ALL_ACCESS, 0, 0, bytes);
     if (mapping.address == nullptr) {
@@ -107,13 +108,14 @@ Mapping open(const std::string& canonical_name, std::size_t initial_bytes) {
     if (initial_bytes == 0 || initial_bytes > 64U * 1024U * 1024U) {
         throw std::runtime_error("invalid initial mapping size");
     }
+    Mapping mapping;
+    mapping.name = canonical_name;
     const auto object = ::OpenFileMappingW(FILE_MAP_ALL_ACCESS, FALSE, mapping_name(canonical_name).c_str());
     if (object == nullptr) {
         const DWORD error = ::GetLastError();
         if (error == ERROR_FILE_NOT_FOUND) throw NotReady("mapping name is not published yet");
         throw std::runtime_error(windows_error("OpenFileMappingW", error));
     }
-    Mapping mapping;
     mapping.object_handle = as_integer(object);
     mapping.address = ::MapViewOfFile(object, FILE_MAP_ALL_ACCESS, 0, 0, initial_bytes);
     if (mapping.address == nullptr) {
@@ -152,6 +154,7 @@ bool ensure_mapped_size(Mapping& mapping, std::size_t required_bytes) noexcept {
 }
 
 void close(Mapping& mapping) noexcept {
+    mapping.pipes.reset();
     if (mapping.readable) ::CloseHandle(mapping.readable);
     if (mapping.writable) ::CloseHandle(mapping.writable);
     mapping.readable = mapping.writable = nullptr;

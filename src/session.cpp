@@ -106,7 +106,9 @@ struct Guard {
 // operation always rechecks the queue, even after a successful wake.
 void wake(detail::platform::Mapping& mapping, detail::SharedHeader& header) noexcept {
     const auto role = static_cast<Waiter>(std::exchange(header.waiter, 0U));
-    if (role == Waiter::reader || role == Waiter::writer) {
+    if (role == Waiter::pipe_reader || role == Waiter::pipe_writer) {
+        detail::platform::notify_pipe(mapping, role);
+    } else if (role == Waiter::reader || role == Waiter::writer) {
         detail::platform::notify(mapping, header.waiter, role);
     }
 }
@@ -119,6 +121,7 @@ void fail(detail::platform::Mapping& mapping, detail::SharedHeader& header) noex
 struct QueueWait {
     Clock::time_point deadline;
     WaitOptions options;
+    std::uint64_t& calls;
     Clock::time_point spin_end{};
 
     Status retry(Guard& guard, detail::SharedHeader& header, Waiter role) noexcept {
@@ -128,8 +131,15 @@ struct QueueWait {
             spin_end = now + std::chrono::microseconds(options.spin_us);
         }
         const bool spin = now < spin_end;
-        const bool park = !spin && options.poll_interval_us == 0;
-        if (park) header.waiter = static_cast<std::uint32_t>(role);
+        const bool park = !spin && options.notification != Notification::poll;
+        if (park) {
+            if (options.notification == Notification::pipe) {
+                role = role == Waiter::reader ? Waiter::pipe_reader : Waiter::pipe_writer;
+                if (!detail::platform::prepare_pipe(*guard.mapping, role)) return Status::peer_failed;
+            }
+            header.waiter = static_cast<std::uint32_t>(role);
+        }
+        if (!spin) ++calls;
         auto& mapping = *std::exchange(guard.mapping, nullptr);
         detail::platform::unlock(mapping);
         if (spin) return Status::ok;
@@ -137,9 +147,10 @@ struct QueueWait {
         const auto left = std::chrono::duration_cast<std::chrono::nanoseconds>(deadline - Clock::now());
         if (left.count() <= 0) return Status::timeout;
         if (park) {
-            if (!detail::platform::wait_for_change(mapping, header.waiter, role, left)) {
-                return Status::peer_failed;
-            }
+            const bool ok = options.notification == Notification::pipe
+                ? detail::platform::wait_pipe(mapping, role, deadline)
+                : detail::platform::wait_for_change(mapping, header.waiter, role, left);
+            if (!ok) return Status::peer_failed;
         } else {
             const std::chrono::nanoseconds interval = std::chrono::microseconds(options.poll_interval_us);
             std::this_thread::sleep_for(std::min(interval, left));
@@ -151,7 +162,7 @@ struct QueueWait {
 Status validate_locked_state(detail::platform::Mapping& mapping,
                              detail::SharedHeader& header,
                              Options expected) noexcept {
-    if (header.failed > 1 || header.writer_closed > 1 || header.waiter > static_cast<std::uint32_t>(Waiter::writer) ||
+    if (header.failed > 1 || header.writer_closed > 1 || header.waiter > static_cast<std::uint32_t>(Waiter::pipe_writer) ||
         header.magic != detail::kProtocolMagic ||
         header.protocol_version != detail::kProtocolVersion ||
         header.header_size != sizeof(detail::SharedHeader) ||
@@ -229,6 +240,25 @@ std::size_t validate_header(const detail::platform::Mapping& mapping, bool requi
 
 } // namespace
 
+WaitOptions WaitOptions::resolved() const {
+    auto result = *this;
+    if (notification == Notification::automatic) {
+        result.notification = poll_interval_us ? Notification::poll : Notification::native;
+    }
+    switch (result.notification) {
+    case Notification::native:
+    case Notification::pipe:
+        if (poll_interval_us) throw std::invalid_argument("poll_interval_us requires polling");
+        break;
+    case Notification::poll:
+        if (!poll_interval_us) result.poll_interval_us = 1000;
+        break;
+    default:
+        throw std::invalid_argument("invalid notification backend");
+    }
+    return result;
+}
+
 struct Session::Impl {
     detail::platform::Mapping mapping;
     detail::SharedHeader* header = nullptr;
@@ -243,6 +273,7 @@ struct Session::Impl {
     std::uint32_t peak_frames = 0;
     std::size_t peak_bytes = 0;
     std::uint64_t full_events = 0;
+    std::uint64_t wait_calls = 0;
 
     Status try_lock(Guard& guard) {
         const auto result = detail::platform::lock_for(mapping, std::chrono::milliseconds::zero());
@@ -283,6 +314,7 @@ Session& Session::operator=(Session&&) noexcept = default;
 Session::~Session() = default;
 
 Session Session::create(const std::string& name, Options options, WaitOptions wait) {
+    wait = wait.resolved();
     const auto canonical_name = canonicalize_name(name);
     if (options.capacity < 2 || options.capacity > detail::kMaxCapacity) {
         throw std::invalid_argument("capacity must be between 2 and 4096 slots");
@@ -329,6 +361,7 @@ Session Session::create(const std::string& name, Options options, WaitOptions wa
 }
 
 Session Session::open(const std::string& name, WaitOptions wait) {
+    wait = wait.resolved();
     const auto canonical_name = canonicalize_name(name);
     const auto deadline = Clock::now() + std::chrono::seconds(2);
     detail::platform::Mapping mapping;
@@ -429,7 +462,7 @@ Status Session::send(std::span<const std::byte> bytes, std::chrono::milliseconds
     if (bytes.size() > impl_->configured_options.max_payload_bytes) return Status::too_large;
 
     const auto deadline = deadline_from(timeout);
-    QueueWait wait{deadline, impl_->wait};
+    QueueWait wait{deadline, impl_->wait, impl_->wait_calls};
     bool saw_full = false;
     for (;;) {
         const auto lock_result = lock_until(impl_->mapping, deadline, timeout <= std::chrono::milliseconds::zero());
@@ -503,7 +536,7 @@ ReceiveResult Session::receive(std::chrono::milliseconds timeout) {
 ReceiveResult Session::receive_impl(std::chrono::milliseconds timeout, std::size_t max_bytes) {
     if (!impl_) return {Status::invalid_argument, {}};
     const auto deadline = deadline_from(timeout);
-    QueueWait wait{deadline, impl_->wait};
+    QueueWait wait{deadline, impl_->wait, impl_->wait_calls};
     for (;;) {
         const auto lock_result = lock_until(impl_->mapping, deadline, timeout <= std::chrono::milliseconds::zero());
         if (lock_result == detail::platform::LockResult::timeout) return {Status::timeout, {}};
@@ -598,6 +631,7 @@ QueueStats Session::try_stats() const {
     stats.writer_peak_bytes = impl_->peak_bytes;
     stats.writer_full_events = impl_->full_events;
     stats.writer_closed = header.writer_closed != 0;
+    stats.wait_calls = impl_->wait_calls;
     return stats;
 }
 

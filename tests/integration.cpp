@@ -416,18 +416,24 @@ void test_empty_timeout(const std::string& peer) {
     expect(Session::remove(name), "cleanup after empty test failed");
 }
 
-void test_wait_policy(const std::string&) {
+void exercise_wait_policy(shm_ring_lab::Notification backend) {
     using shm_ring_lab::Message;
     const auto name = unique_name();
     {
-        auto tx = Session::create(name, {2, 8}, {.spin_us = 0});
-        auto rx = Session::open(name, {.spin_us = 0});
+        auto tx = Session::create(name, {2, 8}, {.spin_us = 0, .notification = backend});
+        auto rx = Session::open(name, {.spin_us = 0, .notification = backend});
         auto polling = Session::open(name, {.spin_us = 5, .poll_interval_us = 1000});
-        expect(tx.wait_options().spin_us == 0 && rx.wait_options().poll_interval_us == 0 &&
+        expect(tx.wait_options().notification == backend && rx.wait_options().notification == backend &&
+               polling.wait_options().notification == shm_ring_lab::Notification::poll &&
+               tx.wait_options().spin_us == 0 && rx.wait_options().poll_interval_us == 0 &&
                polling.wait_options().spin_us == 5 && polling.wait_options().poll_interval_us == 1000,
                "wait policy leaked across handles");
         expect(polling.receive(5ms).status == Status::timeout, "polling deadline failed");
+        expect(rx.try_receive().status == Status::empty && rx.try_stats().wait_calls == 0,
+               "try_receive entered a wait");
         expect(rx.receive(5ms).status == Status::timeout, "parked receive did not time out");
+        expect(rx.try_stats().wait_calls >= 1 && tx.try_stats().wait_calls == 0,
+               "expected per-handle wait counts");
         const Message frame{42};
         expect(tx.try_send(frame) == Status::ok && tx.try_send(frame) == Status::ok,
                "failed to fill queue after timeout");
@@ -448,6 +454,34 @@ void test_wait_policy(const std::string&) {
         expect(reader.get().status == Status::closed, "close did not wake a parked reader");
     }
     expect(Session::remove(name), "cleanup after wait policy test failed");
+}
+
+void test_wait_policy(const std::string&) {
+    using shm_ring_lab::Notification;
+    exercise_wait_policy(Notification::native);
+    exercise_wait_policy(Notification::pipe);
+
+    const auto name = unique_name();
+    {
+        auto owner = Session::create(name, {2, 8});
+        auto writer = Session::open(name, {.spin_us = 0, .notification = Notification::poll});
+        expect(writer.wait_options().poll_interval_us == 1000, "default polling interval changed");
+        for (int i = 0; i < 3; ++i) {
+            auto reader = Session::open(name, {.spin_us = 0, .notification = Notification::pipe});
+            expect(reader.try_receive().status == Status::empty, "pipe try_receive should be immediate");
+            auto read = std::async(std::launch::async, [&] { return reader.receive(2s); });
+            std::this_thread::sleep_for(20ms);
+            auto& sender = i % 2 == 0 ? owner : writer;
+            expect(sender.try_send(shm_ring_lab::Message{7}) == Status::ok, "mixed backend send failed");
+            expect(read.get().message == shm_ring_lab::Message{7}, "mixed backend wake failed");
+        }
+    }
+    expect(Session::remove(name), "pipe cleanup failed");
+    {
+        auto recreated = Session::create(name, {}, {.spin_us = 0, .notification = Notification::pipe});
+        expect(recreated.receive(5ms).status == Status::timeout, "recreated pipe saw stale data");
+    }
+    expect(Session::remove(name), "recreated pipe cleanup failed");
 }
 
 void test_full_timeout_and_idle_peer_death(const std::string& peer) {

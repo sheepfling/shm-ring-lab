@@ -99,7 +99,8 @@ each run's nearest-rank latency percentile. Both passes also measured the
 socket, pipe and busy-loop controls. The fixed order, scheduler noise and
 short bursts limit causal claims. A 1 MiB trial sends only 32 frames.
 
-To reproduce the defaults, run the IPC benchmarks workflow. To change the
+To reproduce this suite, choose `original-comparison` in the IPC benchmarks
+workflow and leave the other inputs at their defaults. To change the
 second pass, set its `spin_us` and `poll_interval_us` inputs. For a local
 run, the [measurement command](README.md#reproduce-a-run) accepts the
 environment variables `BENCH_SPIN_US` and `BENCH_POLL_INTERVAL_US`.

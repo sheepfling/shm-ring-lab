@@ -34,38 +34,71 @@ remains in **milliseconds**.
 ```cpp
 using namespace shm_ring_lab;
 auto owner = Session::create("events", {64, 1024}, {.spin_us = 0});
-auto peer = Session::open("events", {.spin_us = 25});
+auto peer = Session::open("events", {.spin_us = 0, .notification = Notification::pipe});
 auto policy = peer.wait_options();
 ```
 
 | Setting | Effect on an empty receive or full send |
 |---|---|
-| Default `{50, 0}` | Retry for up to 50 us, then wait for a notification. |
-| `{0, 0}` | Skip spinning and wait for a notification immediately. |
+| Default `{50, 0}` | Retry for up to 50 us, then use native notifications. |
+| `{0, 0}` | Skip spinning and use native notifications immediately. |
+| `{0, 0, Notification::pipe}` | Wait on a pipe immediately. |
+| `{50, 0, Notification::pipe}` | Spin for up to 50 us, then wait on a pipe. |
+| `{50, 0, Notification::poll}` | Spin for up to 50 us, then retry at 1 ms intervals. |
 | `{0, 1000}` | Retry at a requested 1 ms interval, like the original polling policy. |
 
 The first value (`spin_us`) is a single budget per call, starting at the
-first unsuccessful queue check. A positive `poll_interval_us` chooses timed
-retries after that budget. Both fields are unsigned 32-bit integers. A
+first unsuccessful queue check. For `Notification::automatic` (the default),
+a positive `poll_interval_us` selects polling, and zero selects native waits.
+Explicit `poll` defaults to 1000 us. `native` and `pipe` reject nonzero
+poll intervals. Both durations are unsigned 32-bit integers. A
 spin budget longer than the operation timeout can keep a core busy for the
 entire call. Try operations, nonpositive deadlines, batch polling and stats
 never enter this wait. Startup and acquisition of the OS lock are separate.
 
-The former reserved 32-bit header word records a parked reader (1), a parked
-writer (2) or neither (0). A full queue and an empty queue cannot coexist.
+The former reserved 32-bit header word records no waiter (0), a native
+reader or writer (1 or 2), or a pipe reader or writer (3 or 4). An empty
+queue and a full queue cannot coexist. The waiting handle picks how to
+sleep. The peer uses the registered backend regardless of its own policy.
 Registration takes place under the lock. Publishing, receiving, draining a
 batch, closing or failing clears the registration and signals under that
 same lock. Timed-out registrations may leave a redundant wake. The caller
 always reacquires the lock and rechecks state before accessing a frame.
 
-Linux uses a shared futex. On macOS 14.4+ with a supporting SDK, the
+Linux uses a shared futex for native notifications. On macOS 14.4+ with
+a supporting SDK, the
 [shared address wait](https://developer.apple.com/documentation/os/os_sync_wait_on_address_flags_t/os_sync_wait_on_address_shared)
 also compares the registration before parking. Earlier macOS releases and
 builds without those APIs fall back to 1 ms retries after the spin. Windows
 uses two named auto-reset events that retain early signals until consumed.
-Windows opens both events as part of session setup. The header size and
-slot format are unchanged. **Upgrade both processes together** because
-older peers require that word to remain zero and lack wake support.
+Windows opens both events as part of session setup.
+
+### Pipe notifications
+
+A pipe carries one byte to prompt a queue check. Payloads stay in the ring.
+The first change clears the registration, so a burst needs at most one
+signal per registration. There are distinct channels for data and space.
+All handles can signal a pipe waiter, including a peer using `try_send` or
+batch polling. Only a handle configured with `Notification::pipe` waits on
+a pipe. `try_stats().wait_calls` counts post-spin wait attempts on this
+handle, including polling sleeps, stale signals and timeouts. It excludes
+lock acquisition and spin retries.
+
+- Linux and macOS create user-only FIFOs lazily inside
+  `/tmp/shuttle-ipc-<effective uid>`. Peers must share this directory and
+  the same user. Each process keeps both ends open to avoid EOF and broken
+  pipes on peer exit. `Session::remove` unlinks the session FIFOs after
+  detachment. The private directory can host other sessions.
+- Windows uses local named pipes scoped by session ID, ring name and role.
+  Waiting uses overlapped I/O. Processes reuse their connections across
+  notifications and release the handles on teardown.
+
+A notification is a hint. A timed-out receive can race publication and a
+failed signal cannot undo a committed frame. Keep finite deadlines and
+check the queue again on timeout. The library owns the pipe endpoints.
+They are internal to deadline waits and have no public event-loop API.
+The header size and slot format are unchanged. **Upgrade both processes
+together** because earlier peers cannot interpret the new registrations.
 
 ## Single-attempt operations
 

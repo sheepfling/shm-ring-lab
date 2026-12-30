@@ -1,0 +1,46 @@
+{
+  "platform": "Windows-11-10.0.26300-SP0",
+  "cpu": "AMD64 Family 26 Model 68 Stepping 0, AuthenticAMD",
+  "machine": "AMD64",
+  "logical_cpus": 32,
+  "python": "3.12.13 (main, Jun 23 2026, 15:23:43) [MSC v.1944 64 bit (AMD64)]",
+  "version": "0.1.1",
+  "revision": null,
+  "source": "2994c637d12254d1485e7cba3693dd739ad6222e",
+  "socket_family": "AF_INET",
+  "trials": 5,
+  "seed": 4104,
+  "smoke": false,
+  "wait_policies": {
+    "native-0": {
+      "notification": "native",
+      "spin_us": 0,
+      "poll_interval_us": 0
+    },
+    "native-50": {
+      "notification": "native",
+      "spin_us": 50,
+      "poll_interval_us": 0
+    },
+    "pipe-0": {
+      "notification": "pipe",
+      "spin_us": 0,
+      "poll_interval_us": 0
+    },
+    "pipe-50": {
+      "notification": "pipe",
+      "spin_us": 50,
+      "poll_interval_us": 0
+    },
+    "poll-0": {
+      "notification": "poll",
+      "spin_us": 0,
+      "poll_interval_us": 1000
+    },
+    "poll-50": {
+      "notification": "poll",
+      "spin_us": 50,
+      "poll_interval_us": 1000
+    }
+  }
+}

@@ -3,6 +3,15 @@ name: IPC benchmarks
 on:
   workflow_dispatch:
     inputs:
+      suite:
+        description: Benchmark suite
+        type: choice
+        options: [notifications, original-comparison]
+        default: notifications
+      notification:
+        description: Backend for original-comparison only
+        type: choice
+        options: [auto, native, pipe, poll]
       spin_us:
         description: Spin budget in microseconds (blank uses the library default)
         type: string
@@ -36,11 +45,13 @@ jobs:
         with:
           python-version: "3.12"
       - name: Check out the original M4 polling implementation
+        if: inputs.suite == 'original-comparison'
         uses: actions/checkout@v4
         with:
           ref: a1d5f3e2cda396d850bd5337dc5d8622222576a2
           path: build/baseline
       - name: Measure the original wheel on the same host
+        if: inputs.suite == 'original-comparison'
         env:
           BENCH_SOURCE: a1d5f3e2cda396d850bd5337dc5d8622222576a2
         run: |
@@ -48,19 +59,30 @@ jobs:
           python -I build/baseline/benchmarks/compare.py --out before
       - name: Build and install the local native binding
         run: python -m pip install -v --no-deps --no-cache-dir --force-reinstall . --log build-wheel.log
+      - name: Compare native, pipe and polling with and without spin
+        if: inputs.suite != 'original-comparison'
+        run: python -I benchmarks/compare.py --wait-matrix --out notifications
       - name: Verify payloads and measure five trials per case
+        if: inputs.suite == 'original-comparison'
         env:
+          BENCH_NOTIFICATION: ${{ inputs.notification }}
           BENCH_SPIN_US: ${{ inputs.spin_us }}
           BENCH_POLL_INTERVAL_US: ${{ inputs.poll_interval_us }}
         run: python -I benchmarks/compare.py --out after
       - name: Validate trials and show the comparison
         shell: bash
-        run: python benchmarks/report.py before after >> "$GITHUB_STEP_SUMMARY"
+        run: |
+          if [ -d notifications ]; then
+            python benchmarks/report.py notifications >> "$GITHUB_STEP_SUMMARY"
+          else
+            python benchmarks/report.py before after >> "$GITHUB_STEP_SUMMARY"
+          fi
       - uses: actions/upload-artifact@v4
         if: always()
         with:
           name: ipc-${{ matrix.os }}
           path: |
+            notifications/
             before/
             after/
             build-before.log
