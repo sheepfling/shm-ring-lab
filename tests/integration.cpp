@@ -582,9 +582,10 @@ void test_binding_copy_helpers(const std::string& peer) {
         expect(peek.status == Status::ok && peek.size == 3, "inspect consumed or mis-sized the head");
         expect(reader.try_stats().queued_frames == 2, "inspect removed a frame");
 
-        std::array<std::byte, 2> small{};
+        // Windows headers define `small` as a macro for `char`.
+        std::array<std::byte, 2> short_dest{};
         std::size_t copied = 99;
-        expect(reader.try_copy_receive(small, copied, 8) == Status::budget_too_small && copied == 0,
+        expect(reader.try_copy_receive(short_dest, copied, 8) == Status::budget_too_small && copied == 0,
                "short destination consumed the frame");
         expect(reader.try_inspect_receive(8).size == 3, "short copy lost the head");
 
