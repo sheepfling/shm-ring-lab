@@ -223,4 +223,9 @@ python3 examples/python/process_spsc.py
 python3 examples/python/process_spsc.py --test
 ```
 
-Build files and showcase output are ignored by Git. The benchmark helper is non-gating and has not been run; no throughput claims are made.
+## How fast is it?
+
+See the [two-process measurements](benchmarks/README.md) for Python on Linux,
+Windows and Intel macOS. Compare 64-byte round trips, streaming up to 1 MiB,
+duplex traffic, backpressure and idle CPU against local sockets and pipes.
+The results distinguish deadline waits from busy polling.

@@ -1,0 +1,43 @@
+name: IPC benchmarks
+
+on:
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - 'benchmarks/compare.py'
+      - 'benchmarks/report.py'
+      - '.github/workflows/benchmarks.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  measure:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-15-intel]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    env:
+      BENCH_SOURCE: ${{ github.event.pull_request.head.sha || github.sha }}
+      CMAKE_BUILD_PARALLEL_LEVEL: "2"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+      - name: Build and install the local native binding
+        run: python -m pip install -v --no-deps --no-cache-dir . --log build-wheel.log
+      - name: Verify payloads and measure five trials per case
+        run: python -I benchmarks/compare.py --out benchmark-results
+      - name: Validate trials and show the comparison
+        shell: bash
+        run: python benchmarks/report.py benchmark-results >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: ipc-${{ matrix.os }}
+          path: |
+            benchmark-results/
+            build-wheel.log
