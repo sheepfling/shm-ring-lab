@@ -107,7 +107,11 @@ public:
         auto result = copy_one(SIZE_MAX);
         auto status = nb::cast<Status>(result[0]);
         if (ms <= 0) {
-            if (status == Status::empty) return nb::make_tuple(Status::timeout, nb::none());
+            // Match Session::receive(): a zero deadline reports timeout for
+            // both an empty ring and a contended lock.
+            if (status == Status::empty || status == Status::would_block) {
+                return nb::make_tuple(Status::timeout, nb::none());
+            }
             return result;
         }
         if (status == Status::ok || (status != Status::empty && status != Status::would_block)) {
@@ -133,7 +137,7 @@ public:
             if (status == Status::ok) return result;
             if (status != Status::would_block && status != Status::empty) return result;
             if (left == Milliseconds::zero()) {
-                return nb::make_tuple(status == Status::empty ? Status::timeout : status, nb::none());
+                return nb::make_tuple(Status::timeout, nb::none());
             }
         }
     }

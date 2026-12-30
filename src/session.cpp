@@ -635,7 +635,7 @@ Status Session::try_receive_alloc(std::size_t max_bytes, ReceiveAlloc alloc, voi
     if (status != Status::ok) return status;
     if (payload.size() > max_bytes) return Status::budget_too_small;
     auto* dest = alloc(context, payload.size());
-    if (dest == nullptr && payload.size() != 0) return Status::invalid_argument;
+    if (dest == nullptr) return Status::invalid_argument;
     if (!payload.empty()) std::memcpy(dest, payload.data(), payload.size());
     header.read_index = (header.read_index + 1U) % header.capacity;
     --header.count;
@@ -648,7 +648,8 @@ Status Session::receive_alloc(std::chrono::milliseconds timeout, ReceiveAlloc al
                               std::size_t& copied) {
     auto status = try_receive_alloc(SIZE_MAX, alloc, context, copied);
     if (timeout <= std::chrono::milliseconds::zero()) {
-        return status == Status::empty ? Status::timeout : status;
+        if (status == Status::empty || status == Status::would_block) return Status::timeout;
+        return status;
     }
     if (status != Status::would_block && status != Status::empty) return status;
 
@@ -689,7 +690,7 @@ Status Session::poll_alloc(std::size_t max_frames, std::size_t max_bytes, Receiv
             break;
         }
         auto* dest = alloc(context, payload.size());
-        if (dest == nullptr && payload.size() != 0) return Status::invalid_argument;
+        if (dest == nullptr) return Status::invalid_argument;
         if (!payload.empty()) std::memcpy(dest, payload.data(), payload.size());
         bytes += payload.size();
         ++taken;

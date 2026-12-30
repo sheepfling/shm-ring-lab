@@ -569,7 +569,7 @@ void test_single_attempt_flow_control(const std::string& peer) {
     expect(Session::remove(control_name), "control ring cleanup failed");
 }
 
-void test_binding_copy_helpers(const std::string&) {
+void test_binding_copy_helpers(const std::string& peer) {
     using shm_ring_lab::Message;
     const auto name = unique_name();
     {
@@ -617,8 +617,48 @@ void test_binding_copy_helpers(const std::string&) {
         const auto kept = reader.try_receive();
         expect(kept.status == Status::ok && kept.message == Message{7, 8, 9},
                "failed allocation consumed the frame");
+
+        expect(writer.try_send(Message{}) == Status::ok, "empty alloc-helper send failed");
+        expect(reader.try_receive_alloc(8, fail_alloc, nullptr, copied) == Status::invalid_argument &&
+               copied == 0, "null allocation consumed an empty frame");
+        const auto empty_kept = reader.try_receive();
+        expect(empty_kept.status == Status::ok && empty_kept.message.empty(),
+               "empty frame lost after failed allocation");
+
+        std::byte scratch{};
+        const auto ok_alloc = [](void* context, std::size_t) -> std::byte* {
+            return static_cast<std::byte*>(context);
+        };
+        expect(writer.try_send(Message{}) == Status::ok, "empty alloc success setup failed");
+        expect(reader.try_receive_alloc(0, ok_alloc, &scratch, copied) == Status::ok && copied == 0,
+               "empty alloc receive failed");
     }
     expect(Session::remove(name), "copy-helper cleanup failed");
+
+    const auto contended = unique_name();
+    const auto ready = marker_path(contended);
+    const auto release = marker_path(contended + "r");
+    std::filesystem::remove(ready);
+    std::filesystem::remove(release);
+    {
+        auto session = Session::create(contended, {2, 8});
+        Child holder(peer, {"hold-lock", contended, ready.string(), release.string()});
+        wait_marker(ready);
+        std::size_t copied = 0;
+        std::byte scratch{};
+        const auto ok_alloc = [](void* context, std::size_t) -> std::byte* {
+            return static_cast<std::byte*>(context);
+        };
+        expect(session.receive_alloc(0ms, ok_alloc, &scratch, copied) == Status::timeout,
+               "zero-timeout receive_alloc reported contention as backpressure");
+        expect(session.try_receive_alloc(8, ok_alloc, &scratch, copied) == Status::would_block,
+               "try_receive_alloc lost would_block under contention");
+        write_text_file(release, "release");
+        wait_success(holder, 3s, "copy-helper lock holder");
+    }
+    std::filesystem::remove(ready);
+    std::filesystem::remove(release);
+    expect(Session::remove(contended), "contended copy-helper cleanup failed");
 }
 
 void test_batch_and_stats(const std::string& peer) {

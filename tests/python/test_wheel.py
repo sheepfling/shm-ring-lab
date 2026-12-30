@@ -287,6 +287,8 @@ class WheelTests(unittest.TestCase):
             self.assertEqual(tx.send(b"abcdef"), Status.OK)
             self.assertEqual(rx.poll(1, 3).status, Status.BUDGET_TOO_SMALL)
             self.assertEqual(rx.try_receive(), (Status.OK, b"abcdef"))
+            self.assertEqual(rx.receive(0), (Status.TIMEOUT, None))
+            self.assertEqual(rx.try_receive(), (Status.EMPTY, None))
 
 
 if __name__ == "__main__":
