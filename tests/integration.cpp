@@ -11,6 +11,7 @@
 #include <cstdio>
 #include <filesystem>
 #include <fstream>
+#include <future>
 #include <iostream>
 #include <stdexcept>
 #include <string>
@@ -413,6 +414,40 @@ void test_empty_timeout(const std::string& peer) {
     }
     std::filesystem::remove(marker);
     expect(Session::remove(name), "cleanup after empty test failed");
+}
+
+void test_wait_policy(const std::string&) {
+    using shm_ring_lab::Message;
+    const auto name = unique_name();
+    {
+        auto tx = Session::create(name, {2, 8}, {.spin_us = 0});
+        auto rx = Session::open(name, {.spin_us = 0});
+        auto polling = Session::open(name, {.spin_us = 5, .poll_interval_us = 1000});
+        expect(tx.wait_options().spin_us == 0 && rx.wait_options().poll_interval_us == 0 &&
+               polling.wait_options().spin_us == 5 && polling.wait_options().poll_interval_us == 1000,
+               "wait policy leaked across handles");
+        expect(polling.receive(5ms).status == Status::timeout, "polling deadline failed");
+        expect(rx.receive(5ms).status == Status::timeout, "parked receive did not time out");
+        const Message frame{42};
+        expect(tx.try_send(frame) == Status::ok && tx.try_send(frame) == Status::ok,
+               "failed to fill queue after timeout");
+        expect(tx.send(frame, 5ms) == Status::timeout, "parked send did not time out");
+
+        expect(tx.try_stats().writer_full_events == 1, "retry changed full-event count");
+        auto writer = std::async(std::launch::async, [&] { return tx.send(frame, 2s); });
+        std::this_thread::sleep_for(25ms);
+        expect(rx.poll(2, 2).messages.size() == 2, "batch drain failed");
+        expect(writer.get() == Status::ok && rx.try_receive().message == frame,
+               "batch drain did not wake a parked writer");
+
+        // Any retained signal from the earlier timeout must only cause a recheck.
+        expect(rx.receive(5ms).status == Status::timeout, "stale wake bypassed queue predicate");
+        auto reader = std::async(std::launch::async, [&] { return rx.receive(2s); });
+        std::this_thread::sleep_for(25ms);
+        expect(tx.close_writer() == Status::ok, "close failed");
+        expect(reader.get().status == Status::closed, "close did not wake a parked reader");
+    }
+    expect(Session::remove(name), "cleanup after wait policy test failed");
 }
 
 void test_full_timeout_and_idle_peer_death(const std::string& peer) {
@@ -1400,6 +1435,7 @@ int main(int argc, char** argv) {
     const std::vector<TestCase> tests = {
         {"fifo", "FIFO ordering, wraparound, and shutdown", test_fifo_wraparound_and_shutdown},
         {"empty", "empty receive timeout", test_empty_timeout},
+        {"wait", "wait settings, timeout, batch and close notifications", test_wait_policy},
         {"full", "full backpressure and idle peer death", test_full_timeout_and_idle_peer_death},
         {"try", "single-attempt flow control and byte budgets", test_single_attempt_flow_control},
         {"batch", "batch limits and queue observations", test_batch_and_stats},

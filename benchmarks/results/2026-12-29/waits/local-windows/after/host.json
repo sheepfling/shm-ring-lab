@@ -1,0 +1,16 @@
+{
+  "platform": "Windows-11-10.0.26300-SP0",
+  "cpu": "AMD64 Family 26 Model 68 Stepping 0, AuthenticAMD",
+  "machine": "AMD64",
+  "logical_cpus": 32,
+  "python": "3.12.13 (main, Jun 23 2026, 15:23:43) [MSC v.1944 64 bit (AMD64)]",
+  "version": "0.1.1",
+  "spin_us": 50,
+  "poll_interval_us": 0,
+  "revision": null,
+  "source": "9d70f4df2f81f65c43d629c542e53e2b095c6027",
+  "socket_family": "AF_INET",
+  "trials": 5,
+  "seed": 4104,
+  "smoke": false
+}

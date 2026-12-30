@@ -228,4 +228,7 @@ python3 examples/python/process_spsc.py --test
 See the [two-process measurements](benchmarks/README.md) for Python on Linux,
 Windows and Intel macOS. Compare 64-byte round trips, streaming up to 1 MiB,
 duplex traffic, backpressure and idle CPU against local sockets and pipes.
-The results distinguish deadline waits from busy polling.
+The [before and after comparison](benchmarks/waits.md) measures the default
+50 microsecond spin followed by OS notifications. Tune the spin budget per
+handle in [C++](docs/protocol-v1.md#configuring-deadline-waits) or
+[Python](bindings/python/README.md#tune-waits-per-handle).

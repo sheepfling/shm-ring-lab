@@ -13,7 +13,19 @@ struct Mapping {
     std::size_t mapped_size = 0;
     std::intptr_t object_handle = -1;
     void* sync_handle = nullptr;
+#ifdef _WIN32
+    void* readable = nullptr;
+    void* writable = nullptr;
+#endif
 };
+
+enum class Waiter : std::uint32_t { none, reader, writer };
+
+// Wait only if the registration made under the ring lock is still current.
+// A wake, interrupt or timeout always requires the caller to recheck.
+bool wait_for_change(Mapping&, std::uint32_t& word, Waiter,
+                     std::chrono::nanoseconds timeout) noexcept;
+void notify(Mapping&, std::uint32_t& word, Waiter) noexcept;
 
 enum class LockResult { acquired, timeout, abandoned, failed };
 

@@ -1,0 +1,16 @@
+{
+  "platform": "Windows-2025Server-10.0.26100-SP0",
+  "cpu": "AMD64 Family 25 Model 17 Stepping 1, AuthenticAMD",
+  "machine": "AMD64",
+  "logical_cpus": 4,
+  "python": "3.12.10 (tags/v3.12.10:0cc8128, Apr  8 2025, 12:21:36) [MSC v.1943 64 bit (AMD64)]",
+  "version": "0.1.1",
+  "spin_us": 50,
+  "poll_interval_us": 0,
+  "revision": "838683607a06bab8ebbcf32acbdaeef3ac4b5ddd",
+  "source": "9d70f4df2f81f65c43d629c542e53e2b095c6027",
+  "socket_family": "AF_INET",
+  "trials": 5,
+  "seed": 4104,
+  "smoke": false
+}

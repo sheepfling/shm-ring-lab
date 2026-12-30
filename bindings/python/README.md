@@ -22,6 +22,30 @@ Intel. Free-threaded CPython and PyPy are outside this matrix. The Python
 ABI tag describes interpreter compatibility. Use matching Shuttle sources,
 native toolchains and architectures for peers sharing a V1 ring.
 
+## Tune waits per handle
+
+The default retries for up to 50 microseconds before parking on the OS.
+Set `spin_us=0` for immediate parking on a mostly idle lane. Use a positive
+`poll_interval_us` to opt into periodic retries after the spin. The caller's
+millisecond timeout bounds both phases. The policy stays local to the handle.
+
+```python
+from shuttle_ipc import Duplex, Session, WaitOptions
+
+idle = WaitOptions(spin_us=0)
+burst = WaitOptions(spin_us=25)
+with Session.open("orders_001", wait=idle) as reader:
+    print(reader.wait_options.spin_us)
+
+with Duplex.open("requests", "replies", outgoing_wait=burst, incoming_wait=idle) as endpoint:
+    print(endpoint.incoming.wait_options.poll_interval_us)
+```
+
+The names must already exist. `Session.create` also accepts `wait=`.
+`WaitOptions(spin_us=0, poll_interval_us=1000)` selects 1 ms polling.
+Older macOS systems before 14.4 use a timed fallback. Both peers need
+matching builds for the shared notification state.
+
 ## Exchange bytes between processes
 
 Run the writer first. Choose a fresh name each run and use it in both

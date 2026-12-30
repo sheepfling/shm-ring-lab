@@ -16,7 +16,7 @@ namespace {
 
 using Clock = std::chrono::steady_clock;
 constexpr auto kMaximumOperationTimeout = std::chrono::hours(24);
-constexpr auto kPollInterval = std::chrono::milliseconds(1);
+using detail::platform::Waiter;
 
 std::string canonicalize_name(const std::string& name) {
     // 24 characters keeps the derived POSIX shm/semaphore names within the
@@ -101,16 +101,63 @@ struct Guard {
     ~Guard() { if (mapping != nullptr) detail::platform::unlock(*mapping); }
 };
 
+// All registration changes and OS signals occur under the ring lock.
+// A timed-out registration can cause one redundant signal. The next
+// operation always rechecks the queue, even after a successful wake.
+void wake(detail::platform::Mapping& mapping, detail::SharedHeader& header) noexcept {
+    const auto role = static_cast<Waiter>(std::exchange(header.waiter, 0U));
+    if (role == Waiter::reader || role == Waiter::writer) {
+        detail::platform::notify(mapping, header.waiter, role);
+    }
+}
+
+void fail(detail::platform::Mapping& mapping, detail::SharedHeader& header) noexcept {
+    header.failed = 1;
+    wake(mapping, header);
+}
+
+struct QueueWait {
+    Clock::time_point deadline;
+    WaitOptions options;
+    Clock::time_point spin_end{};
+
+    Status retry(Guard& guard, detail::SharedHeader& header, Waiter role) noexcept {
+        const auto now = Clock::now();
+        if (now >= deadline) return Status::timeout;
+        if (spin_end == Clock::time_point{}) {
+            spin_end = now + std::chrono::microseconds(options.spin_us);
+        }
+        const bool spin = now < spin_end;
+        const bool park = !spin && options.poll_interval_us == 0;
+        if (park) header.waiter = static_cast<std::uint32_t>(role);
+        auto& mapping = *std::exchange(guard.mapping, nullptr);
+        detail::platform::unlock(mapping);
+        if (spin) return Status::ok;
+
+        const auto left = std::chrono::duration_cast<std::chrono::nanoseconds>(deadline - Clock::now());
+        if (left.count() <= 0) return Status::timeout;
+        if (park) {
+            if (!detail::platform::wait_for_change(mapping, header.waiter, role, left)) {
+                return Status::peer_failed;
+            }
+        } else {
+            const std::chrono::nanoseconds interval = std::chrono::microseconds(options.poll_interval_us);
+            std::this_thread::sleep_for(std::min(interval, left));
+        }
+        return Status::ok;
+    }
+};
+
 Status validate_locked_state(detail::platform::Mapping& mapping,
                              detail::SharedHeader& header,
                              Options expected) noexcept {
-    if (header.failed > 1 || header.writer_closed > 1 || header.reserved != 0 ||
+    if (header.failed > 1 || header.writer_closed > 1 || header.waiter > static_cast<std::uint32_t>(Waiter::writer) ||
         header.magic != detail::kProtocolMagic ||
         header.protocol_version != detail::kProtocolVersion ||
         header.header_size != sizeof(detail::SharedHeader) ||
         header.capacity != expected.capacity ||
         header.max_payload_bytes != expected.max_payload_bytes) {
-        header.failed = 1;
+        fail(mapping, header);
         return Status::invalid_frame;
     }
     if (header.failed == 1) return Status::peer_failed;
@@ -123,7 +170,7 @@ Status validate_locked_state(detail::platform::Mapping& mapping,
         header.read_index >= header.capacity || header.write_index >= header.capacity ||
         header.count > header.capacity ||
         header.write_index != (header.read_index + header.count) % header.capacity) {
-        header.failed = 1;
+        fail(mapping, header);
         return Status::invalid_frame;
     }
     return Status::ok;
@@ -144,7 +191,7 @@ Status claim(detail::platform::Mapping& mapping,
     }
     Guard guard(mapping);
     if (lock_result == detail::platform::LockResult::abandoned) {
-        header.failed = 1;
+        fail(mapping, header);
         return Status::peer_failed;
     }
     const auto state = validate_locked_state(mapping, header, expected);
@@ -186,6 +233,7 @@ struct Session::Impl {
     detail::platform::Mapping mapping;
     detail::SharedHeader* header = nullptr;
     Options configured_options{};
+    WaitOptions wait{};
 
     // For each occupied slot, remember the running payload total before
     // publishing it. Subtracting the prefix at the current head accounts
@@ -202,7 +250,7 @@ struct Session::Impl {
         if (result == detail::platform::LockResult::failed) return Status::peer_failed;
         guard.mapping = &mapping;
         if (result == detail::platform::LockResult::abandoned) {
-            header->failed = 1;
+            fail(mapping, *header);
             return Status::peer_failed;
         }
         return validate_locked_state(mapping, *header, configured_options);
@@ -215,15 +263,15 @@ struct Session::Impl {
         std::uint32_t size = 0;
         std::memcpy(&size, slot, sizeof(size));
         if (size > header->max_payload_bytes) {
-            header->failed = 1;
+            fail(mapping, *header);
             return Status::invalid_frame;
         }
         payload = {slot + sizeof(size), size};
         return Status::ok;
     }
 
-    explicit Impl(detail::platform::Mapping value, Options options)
-        : mapping(value), configured_options(options) {
+    explicit Impl(detail::platform::Mapping value, Options options, WaitOptions policy)
+        : mapping(value), configured_options(options), wait(policy) {
         header = static_cast<detail::SharedHeader*>(mapping.address);
     }
     ~Impl() { detail::platform::close(mapping); }
@@ -234,7 +282,7 @@ Session::Session(Session&&) noexcept = default;
 Session& Session::operator=(Session&&) noexcept = default;
 Session::~Session() = default;
 
-Session Session::create(const std::string& name, Options options) {
+Session Session::create(const std::string& name, Options options, WaitOptions wait) {
     const auto canonical_name = canonicalize_name(name);
     if (options.capacity < 2 || options.capacity > detail::kMaxCapacity) {
         throw std::invalid_argument("capacity must be between 2 and 4096 slots");
@@ -250,7 +298,7 @@ Session Session::create(const std::string& name, Options options) {
     auto mapping = detail::platform::create(canonical_name, mapping_size);
     std::unique_ptr<Impl> impl;
     try {
-        impl = std::make_unique<Impl>(mapping, options);
+        impl = std::make_unique<Impl>(mapping, options, wait);
         const auto lock_result = lock_until(mapping, Clock::now() + std::chrono::seconds(1));
         if (lock_result == detail::platform::LockResult::timeout ||
             lock_result == detail::platform::LockResult::failed) {
@@ -280,7 +328,7 @@ Session Session::create(const std::string& name, Options options) {
     return Session(std::move(impl));
 }
 
-Session Session::open(const std::string& name) {
+Session Session::open(const std::string& name, WaitOptions wait) {
     const auto canonical_name = canonicalize_name(name);
     const auto deadline = Clock::now() + std::chrono::seconds(2);
     detail::platform::Mapping mapping;
@@ -313,7 +361,7 @@ Session Session::open(const std::string& name) {
                     if (header->magic == detail::kProtocolMagic &&
                         header->protocol_version == detail::kProtocolVersion &&
                         header->header_size == sizeof(detail::SharedHeader)) {
-                        header->failed = 1;
+                        fail(mapping, *header);
                     }
                 }
                 throw std::runtime_error("session synchronization owner died; discard this session");
@@ -336,7 +384,7 @@ Session Session::open(const std::string& name) {
                 }
                 const auto* initialized = static_cast<const detail::SharedHeader*>(mapping.address);
                 impl = std::make_unique<Impl>(mapping,
-                    Options{initialized->capacity, initialized->max_payload_bytes});
+                    Options{initialized->capacity, initialized->max_payload_bytes}, wait);
                 ready = true;
             }
             if (!ready && Clock::now() >= deadline) {
@@ -381,6 +429,7 @@ Status Session::send(std::span<const std::byte> bytes, std::chrono::milliseconds
     if (bytes.size() > impl_->configured_options.max_payload_bytes) return Status::too_large;
 
     const auto deadline = deadline_from(timeout);
+    QueueWait wait{deadline, impl_->wait};
     bool saw_full = false;
     for (;;) {
         const auto lock_result = lock_until(impl_->mapping, deadline, timeout <= std::chrono::milliseconds::zero());
@@ -388,7 +437,7 @@ Status Session::send(std::span<const std::byte> bytes, std::chrono::milliseconds
         if (lock_result == detail::platform::LockResult::failed) return Status::peer_failed;
         Guard guard(impl_->mapping);
         if (lock_result == detail::platform::LockResult::abandoned) {
-            impl_->header->failed = 1;
+            fail(impl_->mapping, *impl_->header);
             return Status::peer_failed;
         }
         auto& header = *impl_->header;
@@ -417,16 +466,15 @@ Status Session::send(std::span<const std::byte> bytes, std::chrono::milliseconds
             const auto queued = impl_->published_bytes - impl_->bytes_before[header.read_index];
             impl_->peak_bytes = std::max(impl_->peak_bytes, static_cast<std::size_t>(queued));
             impl_->peak_frames = std::max(impl_->peak_frames, header.count);
+            wake(impl_->mapping, header);
             return Status::ok;
         }
         if (!saw_full) {
             ++impl_->full_events;
             saw_full = true;
         }
-        guard.mapping = nullptr;
-        detail::platform::unlock(impl_->mapping);
-        if (Clock::now() >= deadline) return Status::timeout;
-        std::this_thread::sleep_for(std::min(kPollInterval, remaining_until(deadline)));
+        const auto retry = wait.retry(guard, header, Waiter::writer);
+        if (retry != Status::ok) return retry;
     }
 }
 
@@ -455,6 +503,7 @@ ReceiveResult Session::receive(std::chrono::milliseconds timeout) {
 ReceiveResult Session::receive_impl(std::chrono::milliseconds timeout, std::size_t max_bytes) {
     if (!impl_) return {Status::invalid_argument, {}};
     const auto deadline = deadline_from(timeout);
+    QueueWait wait{deadline, impl_->wait};
     for (;;) {
         const auto lock_result = lock_until(impl_->mapping, deadline, timeout <= std::chrono::milliseconds::zero());
         if (lock_result == detail::platform::LockResult::timeout) return {Status::timeout, {}};
@@ -462,7 +511,7 @@ ReceiveResult Session::receive_impl(std::chrono::milliseconds timeout, std::size
         Guard guard(impl_->mapping);
         auto& header = *impl_->header;
         if (lock_result == detail::platform::LockResult::abandoned) {
-            header.failed = 1;
+            fail(impl_->mapping, header);
             return {Status::peer_failed, {}};
         }
         const auto state = validate_locked_state(impl_->mapping, header, impl_->configured_options);
@@ -483,16 +532,15 @@ ReceiveResult Session::receive_impl(std::chrono::milliseconds timeout, std::size
             Message message(payload.begin(), payload.end());
             header.read_index = (header.read_index + 1U) % header.capacity;
             --header.count;
+            wake(impl_->mapping, header);
             return {Status::ok, std::move(message)};
         }
         // A closed writer does not discard anything already in the ring.
         if (header.writer_closed != 0) return {Status::closed, {}};
         if (timeout <= std::chrono::milliseconds::zero()) return {Status::empty, {}};
 
-        guard.mapping = nullptr;
-        detail::platform::unlock(impl_->mapping);
-        if (Clock::now() >= deadline) return {Status::timeout, {}};
-        std::this_thread::sleep_for(std::min(kPollInterval, remaining_until(deadline)));
+        const auto retry = wait.retry(guard, header, Waiter::reader);
+        if (retry != Status::ok) return {retry, {}};
     }
 }
 
@@ -526,6 +574,7 @@ PollResult Session::poll(std::size_t max_frames, std::size_t max_bytes) {
     // Advance once, after every copy succeeds. Allocation failure consumes nothing.
     header.read_index = index;
     header.count -= static_cast<std::uint32_t>(batch.messages.size());
+    wake(impl_->mapping, header);
     return batch;
 }
 
@@ -561,7 +610,7 @@ Status Session::close_writer(std::chrono::milliseconds timeout) {
     Guard guard(impl_->mapping);
     auto& header = *impl_->header;
     if (lock_result == detail::platform::LockResult::abandoned) {
-        header.failed = 1;
+        fail(impl_->mapping, header);
         return Status::peer_failed;
     }
     const auto state = validate_locked_state(impl_->mapping, header, impl_->configured_options);
@@ -570,7 +619,12 @@ Status Session::close_writer(std::chrono::milliseconds timeout) {
     if (header.writer_pid == 0) header.writer_pid = current_pid;
     if (header.writer_pid != current_pid) return Status::role_in_use;
     header.writer_closed = 1;
+    wake(impl_->mapping, header);
     return Status::ok;
+}
+
+WaitOptions Session::wait_options() const noexcept {
+    return impl_ ? impl_->wait : WaitOptions{};
 }
 
 Options Session::options() const noexcept {
@@ -580,12 +634,13 @@ Options Session::options() const noexcept {
 Duplex::Duplex(Session outgoing, Session incoming) noexcept
     : outgoing_(std::move(outgoing)), incoming_(std::move(incoming)) {}
 
-Duplex Duplex::open(const std::string& outgoing_name, const std::string& incoming_name) {
+Duplex Duplex::open(const std::string& outgoing_name, const std::string& incoming_name,
+                    WaitOptions outgoing_wait, WaitOptions incoming_wait) {
     if (canonicalize_name(outgoing_name) == canonicalize_name(incoming_name)) {
         throw std::invalid_argument("duplex requires two distinct session names");
     }
-    auto outgoing = Session::open(outgoing_name);
-    return Duplex(std::move(outgoing), Session::open(incoming_name));
+    auto outgoing = Session::open(outgoing_name, outgoing_wait);
+    return Duplex(std::move(outgoing), Session::open(incoming_name, incoming_wait));
 }
 
 const char* to_string(Status status) noexcept {

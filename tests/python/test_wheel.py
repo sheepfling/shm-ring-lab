@@ -13,7 +13,7 @@ import time
 import unittest
 from pathlib import Path
 
-from shuttle_ipc import Duplex, Session, Status
+from shuttle_ipc import Duplex, Session, Status, WaitOptions
 
 
 def fresh():
@@ -31,7 +31,7 @@ def frame(index):
 
 
 def python_peer(mode, name, ready):
-    with Session.open(name) as ring:
+    with Session.open(name, wait=WaitOptions(spin_us=0)) as ring:
         if mode == "write":
             assert ring.claim_writer() == Status.OK
             assert ring.try_send(frame(0)) == Status.OK
@@ -115,6 +115,22 @@ class WheelTests(unittest.TestCase):
         rx.close()
         with self.assertRaises(RuntimeError):
             rx.receive()
+
+    def test_wait_options(self):
+        a, owner = self.create()
+        b, _ = self.create()
+        parked = WaitOptions(spin_us=0)
+        polling = WaitOptions(spin_us=3, poll_interval_us=1000)
+        with Duplex.open(a, b, outgoing_wait=polling, incoming_wait=parked) as pair:
+            self.assertEqual(owner.wait_options.spin_us, 50)
+            self.assertEqual(pair.outgoing.wait_options.poll_interval_us, 1000)
+            self.assertEqual(pair.outgoing.wait_options.spin_us, 3)
+            self.assertEqual(pair.incoming.wait_options.spin_us, 0)
+            self.assertEqual(pair.incoming.wait_options.poll_interval_us, 0)
+            self.assertEqual(pair.incoming.receive(5).status, Status.TIMEOUT)
+            self.assertEqual(pair.incoming.try_receive().status, Status.EMPTY)
+        with self.assertRaises(TypeError):
+            WaitOptions(spin_us=-1)
 
     def test_duplex(self):
         a, _ = self.create()
