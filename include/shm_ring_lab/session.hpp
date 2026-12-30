@@ -29,6 +29,9 @@ enum class Status {
     invalid_frame,
     role_in_use,
     peer_failed,
+    would_block,
+    empty,
+    budget_too_small,
 };
 
 const char* to_string(Status status) noexcept;
@@ -37,6 +40,24 @@ const char* to_string(Status status) noexcept;
 struct ReceiveResult {
     Status status = Status::timeout;
     Message message;
+};
+
+struct PollResult {
+    Status status = Status::empty;
+    std::vector<Message> messages;
+    std::size_t payload_bytes = 0;
+};
+
+// Queue occupancy is shared. Writer history belongs to this Session handle.
+// Use a single writing handle throughout the session for complete history.
+struct QueueStats {
+    Status status = Status::would_block;
+    std::uint32_t queued_frames = 0;
+    std::size_t queued_bytes = 0;
+    std::uint32_t writer_peak_frames = 0;
+    std::size_t writer_peak_bytes = 0;
+    std::uint64_t writer_full_events = 0;
+    bool writer_closed = false;
 };
 
 // One Session describes one SPSC direction. Shared bytes are copied into and
@@ -69,6 +90,26 @@ public:
     Status send(std::span<const std::byte> bytes, std::chrono::milliseconds timeout);
     Status send(const Message& message, std::chrono::milliseconds timeout);
     ReceiveResult receive(std::chrono::milliseconds timeout);
+
+    // One attempt. Lock contention returns would_block in either direction.
+    // A full ring also returns would_block. Only ok publishes a frame.
+    [[nodiscard]] Status try_send(std::span<const std::byte> bytes);
+    [[nodiscard]] Status try_send(const Message& message);
+    // empty means the open ring was inspected and had no frame. A frame
+    // above max_bytes stays queued and returns budget_too_small. Zero bytes
+    // of budget still admits a zero-length frame.
+    [[nodiscard]] ReceiveResult try_receive(std::size_t max_bytes = SIZE_MAX);
+
+    // One lock attempt. Return the longest FIFO prefix within both bounds.
+    // max_frames must be positive. A partial batch is ok, and the next frame
+    // stays queued. An oversized first frame returns budget_too_small.
+    [[nodiscard]] PollResult poll(std::size_t max_frames, std::size_t max_bytes);
+
+    // One lock attempt, no role claim. Scans queued lengths, never payloads.
+    // Inspect the fields only on ok. Full events count send calls that saw a
+    // full ring at least once, including calls that subsequently succeeded.
+    [[nodiscard]] QueueStats try_stats() const;
+
     // Stops new writes. The reader drains queued messages before receiving
     // Status::closed.
     Status close_writer(std::chrono::milliseconds timeout = std::chrono::seconds(1));
@@ -76,9 +117,24 @@ public:
     Options options() const noexcept;
 
 private:
+    ReceiveResult receive_impl(std::chrono::milliseconds timeout, std::size_t max_bytes);
     struct Impl;
     explicit Session(std::unique_ptr<Impl> impl) noexcept;
     std::unique_ptr<Impl> impl_;
+};
+
+// The supervisor creates and retains both sessions. Peers open them in
+// opposite order. Closing the outgoing writer leaves incoming usable.
+class Duplex {
+public:
+    static Duplex open(const std::string& outgoing_name, const std::string& incoming_name);
+    Session& outgoing() noexcept { return outgoing_; }
+    Session& incoming() noexcept { return incoming_; }
+
+private:
+    Duplex(Session outgoing, Session incoming) noexcept;
+    Session outgoing_;
+    Session incoming_;
 };
 
 } // namespace shm_ring_lab

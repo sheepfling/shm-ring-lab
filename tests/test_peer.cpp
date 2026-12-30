@@ -49,7 +49,7 @@ void wait_for_release(const std::string& path) {
     const auto deadline = std::chrono::steady_clock::now() + 5s;
     while (!std::filesystem::exists(path)) {
         if (std::chrono::steady_clock::now() >= deadline) {
-            throw std::runtime_error("short-layout release handshake exceeded 5 seconds");
+            throw std::runtime_error("release handshake exceeded 5 seconds");
         }
         std::this_thread::sleep_for(5ms);
     }
@@ -87,8 +87,9 @@ int consume(const std::string& name, std::uint32_t count, const std::string& pre
 int duplex(const std::string& outgoing_name, const std::string& incoming_name,
            const std::string& own_prefix, const std::string& peer_prefix,
            std::uint32_t count) {
-    auto outgoing = Session::open(outgoing_name);
-    auto incoming = Session::open(incoming_name);
+    auto endpoint = shm_ring_lab::Duplex::open(outgoing_name, incoming_name);
+    auto& outgoing = endpoint.outgoing();
+    auto& incoming = endpoint.incoming();
     check(outgoing.claim_writer(), "claim outgoing writer");
     check(incoming.claim_reader(), "claim incoming reader");
     std::string reader_error;
@@ -100,6 +101,9 @@ int duplex(const std::string& outgoing_name, const std::string& incoming_name,
                 if (message_text(result.message) != peer_prefix + std::to_string(i)) {
                     throw std::runtime_error("duplex ordering/content mismatch");
                 }
+            }
+            if (incoming.receive(2s).status != Status::closed) {
+                throw std::runtime_error("duplex peer failed to drain and close");
             }
         } catch (const std::exception& error) {
             reader_error = error.what();
@@ -165,15 +169,19 @@ int wait_on_empty_then_receive(const std::string& name, const std::string& ready
     return 0;
 }
 
-int crash_while_holding_lock(const std::string& name, const std::string& ready_path) {
+int hold_lock(const std::string& name, const std::string& ready_path, const char* release_path) {
     auto mapping = shm_ring_lab::detail::platform::open(name, sizeof(shm_ring_lab::detail::SharedHeader));
     if (shm_ring_lab::detail::platform::lock_for(mapping, 5s) !=
         shm_ring_lab::detail::platform::LockResult::acquired) {
         throw std::runtime_error("test child could not acquire the platform lock");
     }
     write_ready(ready_path);
-    // Deliberately bypass cleanup to exercise the documented dead-owner policy.
-    std::_Exit(0);
+    // The crash-lock case deliberately abandons the lock.
+    if (!release_path) std::_Exit(0);
+    wait_for_release(release_path);
+    shm_ring_lab::detail::platform::unlock(mapping);
+    shm_ring_lab::detail::platform::close(mapping);
+    return 0;
 }
 
 int corrupt_frame(const std::string& name) {
@@ -188,13 +196,14 @@ int corrupt_frame(const std::string& name) {
         throw std::runtime_error("test mapping does not contain its declared ring layout");
     }
     header = static_cast<shm_ring_lab::detail::SharedHeader*>(mapping.address);
-    header->read_index = 0;
-    header->write_index = 1;
-    header->count = 1;
+    // Append a bad slot, retaining any valid prefix prepared by the test.
+    if (header->count >= header->capacity) throw std::runtime_error("test ring is full");
     const auto length = header->max_payload_bytes + 1U;
     auto* slot = static_cast<std::uint8_t*>(mapping.address) +
-        shm_ring_lab::detail::slot_offset(0, header->max_payload_bytes);
+        shm_ring_lab::detail::slot_offset(header->write_index, header->max_payload_bytes);
     std::memcpy(slot, &length, sizeof(length));
+    header->write_index = (header->write_index + 1U) % header->capacity;
+    ++header->count;
     shm_ring_lab::detail::platform::unlock(mapping);
     shm_ring_lab::detail::platform::close(mapping);
     return 0;
@@ -332,7 +341,8 @@ int main(int argc, char** argv) {
         if (argc == 5 && std::string(argv[1]) == "hold-role") return hold_role(argv[2], argv[3], argv[4]);
         if (argc == 4 && std::string(argv[1]) == "compete-role") return compete_role(argv[2], argv[3]);
         if (argc == 4 && std::string(argv[1]) == "empty-wait") return wait_on_empty_then_receive(argv[2], argv[3]);
-        if (argc == 4 && std::string(argv[1]) == "crash-lock") return crash_while_holding_lock(argv[2], argv[3]);
+        if (argc == 4 && std::string(argv[1]) == "crash-lock") return hold_lock(argv[2], argv[3], nullptr);
+        if (argc == 5 && std::string(argv[1]) == "hold-lock") return hold_lock(argv[2], argv[3], argv[4]);
         if (argc == 3 && std::string(argv[1]) == "corrupt-frame") return corrupt_frame(argv[2]);
         if (argc == 3 && std::string(argv[1]) == "corrupt-version") return corrupt_version(argv[2]);
         if (argc == 3 && std::string(argv[1]) == "corrupt-layout") return corrupt_layout(argv[2]);

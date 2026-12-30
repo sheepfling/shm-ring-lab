@@ -21,10 +21,14 @@ int main() {
         created = true;
         auto reader = Session::open(name);
         const Message bytes{0x00, 0xff, 0x41};
-        if (writer.send(std::as_bytes(std::span{bytes}), 1s) == Status::ok &&
+        if (writer.try_send(std::as_bytes(std::span{bytes})) == Status::ok &&
+            reader.try_receive(bytes.size() - 1).status == Status::budget_too_small &&
             writer.close_writer(1s) == Status::ok) {
-            auto received = reader.receive(1s);
-            passed = received.status == Status::ok && received.message == bytes &&
+            const auto stats = writer.try_stats();
+            auto received = reader.poll(2, bytes.size());
+            passed = stats.status == Status::ok && stats.queued_bytes == bytes.size() &&
+                     stats.writer_closed && received.status == Status::ok &&
+                     received.messages.size() == 1 && received.messages.front() == bytes &&
                      reader.receive(1s).status == Status::closed;
         }
     } catch (const std::exception& error) {

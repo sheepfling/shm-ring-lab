@@ -5,9 +5,9 @@ The first release should let separately installed C++ and Python programs
 exchange bounded binary messages on one machine. Each direction has one
 writer and one reader. The lab stays runnable as a set of examples and tests.
 
-**Current milestone — M1, package the C++ library.** Start with the
+**Next milestone — M3, native Python bindings.** Start with the
 [installation guide](README.md#use-the-c-library) or the
-[standalone consumer](tests/consumer). The package version is 0.1.0.
+[standalone consumer](tests/consumer). The package version is 0.1.1.
 Release tags and published binaries are separate steps.
 
 ## M1 · Package the C++ library
@@ -21,7 +21,7 @@ Release tags and published binaries are separate steps.
   experiments working without requiring downstream projects to build them.
 - [x] Add a separate CMake project that finds a moved installation, links
   using only the public target, and verifies binary data and drain after close.
-- [ ] Confirm both the [CI package test](.github/workflows/cmake.yml) and
+- [x] Confirm both the [CI package test](.github/workflows/cmake.yml) and
   original process tests on Windows, Linux and macOS for the release candidate.
   Record the source revision, platform, toolchain and results.
 
@@ -40,12 +40,26 @@ The lab correctness suite covers separate processes.
 | Windows x64, MSVC 19.51.36248, CMake 4.3.4 | 6/6 passed | 1/1 passed |
 | Ubuntu x86-64 on WSL2, GCC 15.2, CMake 4.2.3 | 6/6 passed | 1/1 passed |
 
+### Hosted checks on 2026-12-29
+
+[PR #8](https://github.com/sheepfling/shm-ring-lab/pull/8) at `4bfc868`
+passed [GitHub Actions](https://github.com/sheepfling/shm-ring-lab/actions/runs/52572903049)
+on merge ref `29501c9`. Ubuntu (GCC 15.2), macOS 15 Intel (Apple Clang 17)
+and Windows (MSVC 19.52) each passed both default tests, the relocated
+consumer and all four optional adapter tests.
+
 ## M2 · Make flow control and lifecycle explicit
 
-Add a duplex helper over two independent sessions, single-attempt send and
-receive results, bounded polling by frame and byte count, and observable
-queue depth, bytes, high-water marks and backpressure. Keep the existing
-deadline API. Document who creates, holds, closes and removes each session.
+- [x] Add [single-attempt send and receive](docs/protocol-v1.md#single-attempt-operations)
+  with a per-frame receive budget. Preserve the deadline API and V1 layout.
+- [x] Test lock contention, full-ring retry, control progress on an independent
+  ring, zero-byte frames and draining after a short read.
+- [x] Add [bounded batch polling](docs/protocol-v1.md#batch-polling-and-queue-statistics)
+  by frame and byte count.
+- [x] Expose live queue depth and payload bytes, with peak occupancy and
+  full-ring backpressure counters on the writing handle.
+- [x] Add a duplex helper over two independent sessions and document the
+  [ownership and shutdown sequence](docs/protocol-v1.md#duplex-lifecycle).
 
 **Acceptance.** Fill a ring, reject the next write without consuming a
 sequence number in the caller, drain and retry in order. A small read budget

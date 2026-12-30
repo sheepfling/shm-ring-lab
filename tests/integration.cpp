@@ -438,6 +438,146 @@ void test_full_timeout_and_idle_peer_death(const std::string& peer) {
     expect(Session::remove(name), "cleanup after peer-death test failed");
 }
 
+void test_single_attempt_flow_control(const std::string& peer) {
+    using shm_ring_lab::Message;
+    const auto data_name = unique_name();
+    const auto control_name = unique_name();
+    const auto ready = marker_path(data_name);
+    const auto release = marker_path(control_name);
+    std::filesystem::remove(ready);
+    std::filesystem::remove(release);
+    {
+        auto data = Session::create(data_name, {2, 4});
+        auto control = Session::create(control_name, {2, 4});
+        expect(data.try_receive().status == Status::empty, "open ring should be empty");
+        expect(data.receive(0ms).status == Status::timeout, "legacy empty receive changed");
+        expect(data.try_send(Message(5)) == Status::too_large, "oversized try_send accepted");
+
+        Child holder(peer, {"hold-lock", data_name, ready.string(), release.string()});
+        wait_marker(ready);
+        expect(data.try_receive().status == Status::would_block, "contended read reported empty");
+        expect(data.poll(1, 4).status == Status::would_block, "contended poll reported empty");
+        expect(data.try_stats().status == Status::would_block, "contended observation succeeded");
+        expect(data.try_send(Message{9}) == Status::would_block, "contended write succeeded");
+        write_text_file(release, "release");
+        wait_success(holder, 3s, "lock holder");
+
+        const Message first{0, 0xff, 1, 2};
+        const Message next{3};
+        expect(data.try_send(std::as_bytes(std::span{first})) == Status::ok, "first send failed");
+        expect(data.try_send(Message{}) == Status::ok, "zero-byte send failed");
+        expect(data.try_send(next) == Status::would_block, "full ring admitted another frame");
+        expect(data.send(next, 0ms) == Status::timeout, "legacy full send changed");
+
+        // The control process must finish before we release any data capacity.
+        Child producer(peer, {"produce", control_name, "1", "ctl"});
+        wait_success(producer, 3s, "independent control producer");
+        const auto progress = control.try_receive();
+        expect(progress.status == Status::ok && progress.message == Message{'c', 't', 'l', '0'},
+               "control did not progress while data was full");
+
+        const auto short_read = data.try_receive(first.size() - 1);
+        expect(short_read.status == Status::budget_too_small && short_read.message.empty(), "partial receive");
+        expect(data.try_send(next) == Status::would_block, "short read freed a slot");
+        const auto exact = data.try_receive(first.size());
+        expect(exact.status == Status::ok && exact.message == first, "head lost after short read");
+        expect(data.try_send(next) == Status::ok, "retry after drain failed");
+        expect(data.close_writer() == Status::ok, "close failed");
+        expect(data.try_send(next) == Status::closed, "closed writer accepted a frame");
+        const auto zero = data.try_receive(0);
+        expect(zero.status == Status::ok && zero.message.empty(), "zero-byte frame lost");
+        expect(data.try_receive(0).status == Status::budget_too_small, "closed ring skipped head");
+        const auto last = data.try_receive();
+        expect(last.status == Status::ok && last.message == next, "retry payload changed");
+        expect(data.try_receive().status == Status::closed, "missing close or duplicate retry");
+        const auto stats = data.try_stats();
+        expect(stats.status == Status::ok && stats.writer_full_events == 3,
+               "expected two blocked attempts and one deadline send on a full ring");
+    }
+    std::filesystem::remove(ready);
+    std::filesystem::remove(release);
+    expect(Session::remove(data_name), "data ring cleanup failed");
+    expect(Session::remove(control_name), "control ring cleanup failed");
+}
+
+void test_batch_and_stats(const std::string& peer) {
+    using shm_ring_lab::Message;
+    const auto name = unique_name();
+    {
+        auto writer = Session::create(name, {3, 8});
+        auto reader = Session::open(name);
+        expect(reader.poll(0, 1).status == Status::invalid_argument, "zero frame limit accepted");
+        expect(reader.poll(1, 0).status == Status::empty, "empty poll failed");
+        const Message first{1, 2}, second{3, 4, 5}, last{6, 7, 8, 9};
+        expect(writer.try_send(first) == Status::ok && writer.try_send(Message{}) == Status::ok &&
+               writer.try_send(second) == Status::ok, "batch setup failed");
+        expect(writer.send(last, 20ms) == Status::timeout, "full send did not time out");
+        const auto initial = reader.try_stats();
+        expect(initial.status == Status::ok && initial.queued_frames == 3 && initial.queued_bytes == 5 &&
+               initial.writer_peak_frames == 0 && initial.writer_full_events == 0 && !initial.writer_closed,
+               "reader must see live occupancy and its own history");
+        expect(reader.poll(SIZE_MAX, 1).status == Status::budget_too_small, "short budget lost head");
+        const auto one = reader.poll(1, SIZE_MAX);
+        expect(one.status == Status::ok && one.messages == std::vector<Message>{first} &&
+               one.payload_bytes == 2, "frame limit ignored");
+        expect(writer.try_send(last) == Status::ok, "wrapped send failed");
+        const auto wrapped = writer.try_stats();
+        expect(wrapped.status == Status::ok && wrapped.queued_frames == 3 && wrapped.queued_bytes == 7 &&
+               wrapped.writer_peak_frames == 3 && wrapped.writer_peak_bytes == 7 &&
+               wrapped.writer_full_events == 1, "wrong wrapped occupancy or per-call backpressure");
+        const auto zeros = reader.poll(3, 0);
+        expect(zeros.status == Status::ok && zeros.payload_bytes == 0 &&
+               zeros.messages == std::vector<Message>{Message{}}, "zero budget dropped empty frame");
+        const auto partial = reader.poll(2, 6);
+        expect(partial.status == Status::ok && partial.payload_bytes == 3 &&
+               partial.messages == std::vector<Message>{second}, "byte limit ignored");
+        expect(writer.try_send(first) == Status::ok && writer.close_writer() == Status::ok,
+               "could not close with pending frames");
+        const auto tail = reader.poll(SIZE_MAX, SIZE_MAX);
+        expect(tail.status == Status::ok && tail.messages == std::vector<Message>{last, first} &&
+               tail.payload_bytes == 6, "wrong drained batch");
+        expect(reader.poll(1, 0).status == Status::closed, "missing EOF after batch");
+        const auto drained = writer.try_stats();
+        expect(drained.status == Status::ok && drained.writer_closed && drained.queued_frames == 0 &&
+               drained.queued_bytes == 0 && drained.writer_peak_frames == 3 && drained.writer_peak_bytes == 7,
+               "drain erased writer history");
+    }
+    expect(Session::remove(name), "batch cleanup failed");
+
+    const auto remote = unique_name();
+    {
+        auto observer = Session::create(remote, {2, 8});
+        expect(observer.try_stats().status == Status::ok, "fresh observation failed");
+        Child producer(peer, {"produce", remote, "2", "p"});
+        wait_success(producer, 3s, "observed producer");
+        const auto snapshot = observer.try_stats();
+        expect(snapshot.status == Status::ok && snapshot.queued_bytes == 4 && snapshot.queued_frames == 2 &&
+               snapshot.writer_closed, "incorrect cross-process snapshot");
+        Child consumer(peer, {"consume", remote, "2", "p"});
+        wait_success(consumer, 3s, "observed consumer");
+    }
+    expect(Session::remove(remote), "observer cleanup failed");
+
+    for (bool inspect : {false, true}) {
+        const auto bad = unique_name();
+        {
+            auto session = Session::create(bad, {2, 4});
+            expect(session.try_send(Message{1}) == Status::ok, "failed to prepare valid prefix");
+            Child corrupt(peer, {"corrupt-frame", bad});
+            wait_success(corrupt, 3s, "bad batch injector");
+            if (inspect) {
+                expect(session.try_stats().status == Status::invalid_frame, "counted corrupt length");
+            } else {
+                const auto batch = session.poll(2, 1);
+                expect(batch.status == Status::invalid_frame && batch.messages.empty() &&
+                       batch.payload_bytes == 0, "malformed batch returned partial data");
+            }
+            expect(session.poll(1, 4).status == Status::peer_failed, "corrupt session remained usable");
+        }
+        expect(Session::remove(bad), "malformed batch cleanup failed");
+    }
+}
+
 void test_dead_lock_owner_requires_recreate(const std::string& peer) {
     const auto name = unique_name();
     const auto replacement = unique_name();
@@ -516,6 +656,9 @@ void test_role_ownership(const std::string& peer) {
             auto owner = Session::create(name, {2, 16});
             Child holder(peer, {"hold-role", name, role, marker.string()});
             wait_marker(marker);
+            if (std::string(role) == "reader") {
+                expect(owner.poll(1, 16).status == Status::role_in_use, "poll bypassed the reader role");
+            }
             Child competitor(peer, {"compete-role", name, role});
             wait_success(competitor, 3s, "duplicate-role competitor");
             holder.terminate();
@@ -587,7 +730,7 @@ void test_size_and_frame_validation(const std::string& peer) {
         Child corrupter(peer, {"corrupt-frame", frame_name});
         wait_success(corrupter, 3s, "invalid-frame injector");
         auto reader = Session::open(frame_name);
-        const auto frame = reader.receive(100ms);
+        const auto frame = reader.try_receive(0);
         expect(frame.status == Status::invalid_frame,
                "oversized frame from shared memory was not rejected");
         expect(reader.receive(10ms).status == Status::peer_failed,
@@ -703,6 +846,13 @@ void test_size_and_frame_validation(const std::string& peer) {
 }
 
 void test_duplex_directional_channels(const std::string& peer) {
+    bool rejected = false;
+    try {
+        (void)shm_ring_lab::Duplex::open("same", "SAME");
+    } catch (const std::invalid_argument&) {
+        rejected = true;
+    }
+    expect(rejected, "duplex accepted two names for a single ring");
     const auto a_to_b = unique_name();
     const auto b_to_a = unique_name();
     {
@@ -900,8 +1050,9 @@ void test_rpc_example(const std::string& rpc) {
     const auto replies = unique_name();
     try {
         Child server(rpc, {"serve", requests, replies}, true);
-        auto tx = Session::open(requests);
-        auto rx = Session::open(replies);
+        auto endpoint = shm_ring_lab::Duplex::open(requests, replies);
+        auto& tx = endpoint.outgoing();
+        auto& rx = endpoint.incoming();
         const std::string request = "add 20 22";
         expect(tx.send(std::as_bytes(std::span{request}), 2s) == Status::ok, "send RPC request");
         expect(tx.close_writer() == Status::ok, "close RPC request writer");
@@ -1250,6 +1401,8 @@ int main(int argc, char** argv) {
         {"fifo", "FIFO ordering, wraparound, and shutdown", test_fifo_wraparound_and_shutdown},
         {"empty", "empty receive timeout", test_empty_timeout},
         {"full", "full backpressure and idle peer death", test_full_timeout_and_idle_peer_death},
+        {"try", "single-attempt flow control and byte budgets", test_single_attempt_flow_control},
+        {"batch", "batch limits and queue observations", test_batch_and_stats},
         {"dead-lock", "dead synchronization owner and recreate policy", test_dead_lock_owner_requires_recreate},
         {"initialization", "creator/opener initialization gate", test_initialization_gate},
         {"roles", "duplicate producer/consumer role rejection", test_role_ownership},
