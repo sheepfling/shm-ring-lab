@@ -569,6 +569,99 @@ void test_single_attempt_flow_control(const std::string& peer) {
     expect(Session::remove(control_name), "control ring cleanup failed");
 }
 
+void test_binding_copy_helpers(const std::string& peer) {
+    using shm_ring_lab::Message;
+    const auto name = unique_name();
+    {
+        auto writer = Session::create(name, {3, 8});
+        auto reader = Session::open(name);
+        expect(writer.try_send(Message{1, 2, 3}) == Status::ok, "copy-helper send failed");
+        expect(writer.try_send(Message{}) == Status::ok, "empty copy-helper send failed");
+
+        const auto peek = reader.try_inspect_receive(8);
+        expect(peek.status == Status::ok && peek.size == 3, "inspect consumed or mis-sized the head");
+        expect(reader.try_stats().queued_frames == 2, "inspect removed a frame");
+
+        // Windows headers define `small` as a macro for `char`.
+        std::array<std::byte, 2> short_dest{};
+        std::size_t copied = 99;
+        expect(reader.try_copy_receive(short_dest, copied, 8) == Status::budget_too_small && copied == 0,
+               "short destination consumed the frame");
+        expect(reader.try_inspect_receive(8).size == 3, "short copy lost the head");
+
+        std::array<std::byte, 8> dest{};
+        expect(reader.try_copy_receive(dest, copied, 8) == Status::ok && copied == 3 &&
+               dest[0] == std::byte{1} && dest[2] == std::byte{3}, "copy_receive payload mismatch");
+        const auto empty = reader.inspect_receive(0ms);
+        expect(empty.status == Status::ok && empty.size == 0, "empty frame inspect failed");
+        expect(reader.try_copy_receive(dest, copied, 0) == Status::ok && copied == 0,
+               "empty copy_receive failed");
+
+        expect(writer.try_send(Message{4, 5}) == Status::ok && writer.try_send(Message{6}) == Status::ok,
+               "poll-helper setup failed");
+        const auto batch = reader.inspect_poll(2, 8);
+        expect(batch.status == Status::ok && batch.sizes == std::vector<std::size_t>{2, 1} &&
+               batch.payload_bytes == 3, "inspect_poll changed the prefix");
+        expect(reader.try_stats().queued_frames == 2, "inspect_poll consumed frames");
+        std::array<std::byte, 2> first{};
+        std::array<std::byte, 1> second{};
+        std::span<std::byte> dests[] = {first, second};
+        expect(reader.copy_poll(dests, 2, 8) == Status::ok && first[0] == std::byte{4} &&
+               second[0] == std::byte{6}, "copy_poll payload mismatch");
+        expect(reader.try_receive().status == Status::empty, "copy_poll left a copied frame");
+
+        expect(writer.try_send(Message{7, 8, 9}) == Status::ok, "alloc-helper send failed");
+        const auto fail_alloc = [](void*, std::size_t) -> std::byte* { return nullptr; };
+        copied = 0;
+        expect(reader.try_receive_alloc(8, fail_alloc, nullptr, copied) == Status::invalid_argument &&
+               copied == 0, "failed allocation reported success");
+        const auto kept = reader.try_receive();
+        expect(kept.status == Status::ok && kept.message == Message{7, 8, 9},
+               "failed allocation consumed the frame");
+
+        expect(writer.try_send(Message{}) == Status::ok, "empty alloc-helper send failed");
+        expect(reader.try_receive_alloc(8, fail_alloc, nullptr, copied) == Status::invalid_argument &&
+               copied == 0, "null allocation consumed an empty frame");
+        const auto empty_kept = reader.try_receive();
+        expect(empty_kept.status == Status::ok && empty_kept.message.empty(),
+               "empty frame lost after failed allocation");
+
+        std::byte scratch{};
+        const auto ok_alloc = [](void* context, std::size_t) -> std::byte* {
+            return static_cast<std::byte*>(context);
+        };
+        expect(writer.try_send(Message{}) == Status::ok, "empty alloc success setup failed");
+        expect(reader.try_receive_alloc(0, ok_alloc, &scratch, copied) == Status::ok && copied == 0,
+               "empty alloc receive failed");
+    }
+    expect(Session::remove(name), "copy-helper cleanup failed");
+
+    const auto contended = unique_name();
+    const auto ready = marker_path(contended);
+    const auto release = marker_path(contended + "r");
+    std::filesystem::remove(ready);
+    std::filesystem::remove(release);
+    {
+        auto session = Session::create(contended, {2, 8});
+        Child holder(peer, {"hold-lock", contended, ready.string(), release.string()});
+        wait_marker(ready);
+        std::size_t copied = 0;
+        std::byte scratch{};
+        const auto ok_alloc = [](void* context, std::size_t) -> std::byte* {
+            return static_cast<std::byte*>(context);
+        };
+        expect(session.receive_alloc(0ms, ok_alloc, &scratch, copied) == Status::timeout,
+               "zero-timeout receive_alloc reported contention as backpressure");
+        expect(session.try_receive_alloc(8, ok_alloc, &scratch, copied) == Status::would_block,
+               "try_receive_alloc lost would_block under contention");
+        write_text_file(release, "release");
+        wait_success(holder, 3s, "copy-helper lock holder");
+    }
+    std::filesystem::remove(ready);
+    std::filesystem::remove(release);
+    expect(Session::remove(contended), "contended copy-helper cleanup failed");
+}
+
 void test_batch_and_stats(const std::string& peer) {
     using shm_ring_lab::Message;
     const auto name = unique_name();
@@ -1473,6 +1566,7 @@ int main(int argc, char** argv) {
         {"full", "full backpressure and idle peer death", test_full_timeout_and_idle_peer_death},
         {"try", "single-attempt flow control and byte budgets", test_single_attempt_flow_control},
         {"batch", "batch limits and queue observations", test_batch_and_stats},
+        {"copy", "inspect and copy helpers leave frames queued until copied", test_binding_copy_helpers},
         {"dead-lock", "dead synchronization owner and recreate policy", test_dead_lock_owner_requires_recreate},
         {"initialization", "creator/opener initialization gate", test_initialization_gate},
         {"roles", "duplicate producer/consumer role rejection", test_role_ownership},
